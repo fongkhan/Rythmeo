@@ -1,3 +1,7 @@
+À venir
+
+- Version macOS expérimentale (Apple Silicon et Intel).
+
 Rythmeo 0.4.0
 
 - Import de sous-titres SRT, ASS, SSA et VTT, ou contenus dans une vidéo (Fichier > Importer > Sous-titres, ou glisser-déposer).

@@ -976,7 +976,7 @@ impl App {
                                     egui::Grid::new(title).num_columns(2).striped(true).show(ui, |ui| {
                                         for (a, b) in *rows {
                                             ui.label(*a);
-                                            ui.monospace(*b);
+                                            ui.monospace(crate::command::key_label(b));
                                             ui.end_row();
                                         }
                                     });

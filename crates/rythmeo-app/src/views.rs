@@ -1,13 +1,14 @@
 //! Fenêtre principale : menus, script, vidéo, cartouche, rythmo, écran de contrôle.
 
 use crate::app::App;
-use crate::command::Cmd;
+use crate::command::{self, Cmd};
+use crate::monitors;
 use crate::rythmo;
 use rythmeo_core::{reactions::REACTIONS, SignKind, TRACKS};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Ui, Vec2};
 
 fn item(ui: &mut Ui, out: &mut Vec<Cmd>, label: &str, key: &str, c: Cmd) {
-    if ui.add(egui::Button::new(label).shortcut_text(key)).clicked() {
+    if ui.add(egui::Button::new(label).shortcut_text(command::key_label(key))).clicked() {
         out.push(c);
         ui.close_menu();
     }
@@ -289,7 +290,7 @@ impl App {
         if shown == 1 {
             vp = match monitor {
                 Some(m) => {
-                    let k = ctx.pixels_per_point();
+                    let k = if monitors::POINTS { 1.0 } else { ctx.pixels_per_point() };
                     vp.with_position([m.x as f32 / k + 40.0, m.y as f32 / k + 40.0]).with_inner_size([m.width as f32 / k * 0.6, m.height as f32 / k * 0.6])
                 }
                 None => vp.with_inner_size([1280.0, 720.0]),
@@ -478,7 +479,7 @@ impl App {
         rows.extend((next..self.doc.loops.len()).map(Row::Loop));
         if rows.is_empty() {
             ui.add_space(12.0);
-            ui.weak("Le script s'affiche ici.\n\nOuvrez une vidéo (Ctrl+Maj+V) ou un DetX (Ctrl+O), placez-vous sur une image puis tapez 2 au pavé numérique pour commencer une phrase.");
+            ui.weak(command::key_label("Le script s'affiche ici.\n\nOuvrez une vidéo (Ctrl+Maj+V) ou un DetX (Ctrl+O), placez-vous sur une image puis tapez 2 pour commencer une phrase."));
             return;
         }
         let frame = self.transport.frame();

@@ -50,7 +50,7 @@ Classées par intérêt pour le travail de doublage, avec une idée de l'effort 
 
 | Plateforme | Ce qui convient | Ce qui bloque | Effort |
 |---|---|---|---|
-| macOS | Interface, son et boîtes de fichiers prévus par les bibliothèques ; parties Windows isolées | FFmpeg à fournir, paquet `.app`, raccourcis sans pavé numérique, signature et notarisation Apple (99 $/an) | M |
+| macOS | Code adapté, `.dmg` construit par l'action GitHub | Essai par une personne sur un vrai Mac, signature et notarisation Apple (99 $/an) | S |
 | Linux | Idem | FFmpeg de la distribution, paquet AppImage ou Flatpak | M |
 | Android | Interface annoncée par eframe, cœur réutilisable | Boîtes de fichiers absentes (rfd), FFmpeg lancé comme programme séparé, aucune commande tactile | L |
 | iOS, iPadOS | Cœur réutilisable | Interface non prévue par eframe, lancer un programme séparé est interdit, GPL et App Store difficiles à concilier | L |

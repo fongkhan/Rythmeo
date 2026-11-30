@@ -12,14 +12,22 @@ pub mod wave;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-/// Exécutable FFmpeg : dossier `RYTHMEO_FFMPEG`, à côté de l'application, sinon le PATH.
+/// Exécutable FFmpeg : dossier `RYTHMEO_FFMPEG`, avec l'application, sinon le PATH.
 pub fn tool(name: &str) -> PathBuf {
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let mut dirs: Vec<PathBuf> = Vec::new();
     dirs.extend(std::env::var_os("RYTHMEO_FFMPEG").map(PathBuf::from));
     if let Some(d) = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)) {
         dirs.push(d.join("ffmpeg"));
+        if cfg!(target_os = "macos") {
+            // Contents/MacOS/rythmeo et Contents/Helpers/ffmpeg.
+            dirs.push(d.join("../Helpers"));
+        }
         dirs.push(d);
+    }
+    if cfg!(target_os = "macos") {
+        // Une application lancée du Finder ne reçoit pas le PATH du terminal.
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
     }
     dirs.into_iter().map(|d| d.join(&file)).find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from(file))
 }

@@ -41,7 +41,8 @@ pub fn shortcut(key: Key, m: Modifiers, edit: bool) -> Option<Cmd> {
         (Key::Y, true, false, false) | (Key::Z, true, true, false) => Redo,
         (Key::A, true, false, false) => SelectAll,
         (Key::F, true, false, false) => Find,
-        (Key::H, true, false, false) => Replace,
+        // ⌘H masque l'application sur macOS.
+        (Key::H, true, false, false) | (Key::F, true, false, true) => Replace,
         (Key::D, true, true, false) => DetachAll,
         (Key::D, true, false, false) => Mark,
         (Key::U, true, false, false) => Off,
@@ -94,6 +95,8 @@ pub fn shortcut(key: Key, m: Modifiers, edit: bool) -> Option<Cmd> {
         (Key::Plus | Key::Equals, true, _, false) => Volume(0.1),
         (Key::Minus, true, _, false) => Volume(-0.1),
         (Key::Delete, true, _, false) => DeleteLine,
+        // La touche d'effacement d'un clavier Apple.
+        (Key::Backspace, true, _, false) if cfg!(target_os = "macos") => DeleteLine,
         (Key::Num2, true, false, false) => Sign(SignKind::InClose),
         (Key::Num3, true, false, false) => Sign(SignKind::OutClose),
         (Key::Num6, true, false, false) => Sign(SignKind::I),
@@ -102,6 +105,7 @@ pub fn shortcut(key: Key, m: Modifiers, edit: bool) -> Option<Cmd> {
         (Key::ArrowRight, false, false, false) => Sign1(1),
         (Key::Space, false, false, false) => PlayPause,
         (Key::Delete, false, false, false) => Delete,
+        (Key::Backspace, false, false, false) if cfg!(target_os = "macos") => Delete,
         _ => return None,
     })
 }
@@ -134,6 +138,20 @@ pub fn detection_char(c: char) -> Option<Cmd> {
 /// Vrai pour les événements clavier que l'application traite elle-même.
 pub fn is_keyboard(e: &Event) -> bool {
     matches!(e, Event::Key { .. } | Event::Text(_) | Event::Copy | Event::Cut | Event::Paste(_))
+}
+
+/// Raccourci tel qu'il se lit sur le clavier de la machine.
+pub fn key_label(s: &str) -> String {
+    if cfg!(target_os = "macos") { mac_label(s) } else { s.to_string() }
+}
+
+fn mac_label(s: &str) -> String {
+    match s {
+        "Ctrl+H" => "Cmd+Option+F".into(),
+        "Ctrl + H" => "Cmd + Option + F".into(),
+        "Alt+F4" => "Cmd+Q".into(),
+        _ => s.replace("Ctrl", "Cmd").replace("Alt", "Option").replace("Suppr", "Effacer").replace('²', "@"),
+    }
 }
 
 pub const HELP: &[(&str, &[(&str, &str)])] = &[
@@ -179,6 +197,15 @@ mod tests {
         for r in rythmeo_core::reactions::REACTIONS {
             assert_eq!(detection_char(r.key), Some(Cmd::Reaction(r.key)), "{}", r.key);
         }
+    }
+
+    #[test]
+    fn labels_for_apple_keyboards() {
+        assert_eq!(mac_label("Ctrl+Alt+S"), "Cmd+Option+S");
+        assert_eq!(mac_label("Ctrl + Suppr"), "Cmd + Effacer");
+        let replace = HELP.iter().flat_map(|h| h.1).find(|r| r.0 == "Remplacer").unwrap().1;
+        assert_eq!(mac_label(replace), "Cmd + Option + F");
+        assert_eq!(shortcut(Key::F, Modifiers::COMMAND | Modifiers::ALT, false), Some(Cmd::Replace));
     }
 
     #[test]

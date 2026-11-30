@@ -9,11 +9,19 @@ Lancer `Rythmeo-Setup-x.y.z.exe` : FFmpeg est inclus, rien d'autre n'est nécess
 L'installation se fait sans droits administrateur et ne touche pas à l'ancien Cappella.
 Le fichier n'est pas signé : Windows peut afficher un avertissement SmartScreen (« Informations complémentaires », puis « Exécuter quand même »).
 
+### macOS (expérimental)
+
+Ouvrir `Rythmeo-x.y.z-macOS-….dmg` (macOS 11 ou plus récent ; `Apple-Silicon` pour les puces M, `Intel` sinon) et glisser Rythmeo dans Applications.
+L'application n'est pas signée par Apple : au premier lancement, macOS la refuse. Il faut alors l'autoriser dans
+Réglages Système > Confidentialité et sécurité > « Ouvrir quand même ».
+Cmd remplace Ctrl et Option remplace Alt ; remplacer est en Cmd + Option + F. Les chiffres se tapent avec ou sans pavé numérique.
+F11 et les touches de fonction peuvent être réservées par le système (Réglages Système > Clavier).
+
 ## Vidéo et son
 
 Tout ce que FFmpeg sait décoder s'ouvre (menu ou glisser-déposer), y compris un fichier audio seul.
 Si un format ne permet pas d'aller exactement à une image (flux sans index, cadence variable…), Rythmeo prépare une copie de travail
-dans `%LOCALAPPDATA%\Rythmeo\Videos`. L'original n'est pas modifié ; les copies inutilisées depuis 60 jours sont supprimées.
+dans `%LOCALAPPDATA%\Rythmeo\Videos` (`~/Library/Caches/Rythmeo/Videos` sur macOS). L'original n'est pas modifié ; les copies inutilisées depuis 60 jours sont supprimées.
 Les fichiers protégés (DRM) ne sont pas lisibles.
 
 ## Développer
@@ -29,6 +37,13 @@ Construire l'installateur dans `dist` (Rust et [Inno Setup 6](https://jrsoftware
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File installer/build.ps1
+```
+
+Sur un Mac, l'application et son image disque (FFmpeg est construit depuis ses sources, une fois) :
+
+```sh
+brew install meson ninja nasm pkgconf
+bash installer/macos.sh
 ```
 
 L'action GitHub `build.yml` (dépôts publics seulement) lance les tests avec le FFmpeg livré, construit le setup et l'essaie (`installer/test.ps1`).

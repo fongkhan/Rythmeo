@@ -50,7 +50,7 @@ fn json(path: &Path, extra: &[&str]) -> Result<Value, String> {
         .arg("-i")
         .arg(path)
         .output()
-        .map_err(|e| format!("FFmpeg est introuvable ({e}). Réinstallez Rythmeo, ou placez ffmpeg.exe et ffprobe.exe à côté de rythmeo.exe."))?;
+        .map_err(|e| format!("FFmpeg est introuvable ({e}). Réinstallez Rythmeo, ou placez ffmpeg et ffprobe à côté de l'application."))?;
     if !out.status.success() {
         return Err(format!("« {} » n'est pas un fichier vidéo ou audio lisible.", path.display()));
     }

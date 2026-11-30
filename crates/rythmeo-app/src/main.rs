@@ -7,6 +7,8 @@ mod command;
 mod dialogs;
 mod files;
 mod icon;
+#[cfg(target_os = "macos")]
+mod mac;
 mod monitors;
 mod rythmo;
 mod settings;
@@ -20,6 +22,7 @@ fn main() -> eframe::Result {
     if let Some(code) = std::env::args_os().nth(1).and_then(|a| association_command(&a)) {
         std::process::exit(code);
     }
+    files::init_clock();
     settings::migrate();
     let file = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     let options = eframe::NativeOptions {
@@ -31,6 +34,8 @@ fn main() -> eframe::Result {
             .with_drag_and_drop(true),
         // Mémorise la fenêtre et la taille des panneaux.
         persistence_path: Some(settings::data_dir().join("fenetre.ron")),
+        #[cfg(target_os = "macos")]
+        event_loop_builder: Some(Box::new(|_| mac::install())),
         ..Default::default()
     };
     eframe::run_native("Rythmeo", options, Box::new(|cc| Ok(Box::new(app::App::new(cc, file)))))

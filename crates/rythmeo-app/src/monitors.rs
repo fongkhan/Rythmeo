@@ -1,6 +1,9 @@
 //! Liste des écrans, pour y placer l'écran comédien.
 
-/// Un écran, en pixels du bureau.
+/// Vrai si les mesures sont en points, indépendants de la densité de l'écran.
+pub const POINTS: bool = cfg!(target_os = "macos");
+
+/// Un écran, en pixels du bureau (en points sur macOS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Monitor {
     pub x: i32,
@@ -66,7 +69,42 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod imp {
+    use super::Monitor;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Rect {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGGetActiveDisplayList(max: u32, ids: *mut u32, count: *mut u32) -> i32;
+        fn CGDisplayBounds(id: u32) -> Rect;
+        fn CGMainDisplayID() -> u32;
+    }
+
+    pub fn list() -> Vec<Monitor> {
+        let mut ids = [0u32; 16];
+        let mut n = 0u32;
+        // Le système écrit au plus `max` identifiants.
+        if unsafe { CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut n) } != 0 {
+            return Vec::new();
+        }
+        let main = unsafe { CGMainDisplayID() };
+        ids[..(n as usize).min(ids.len())].iter().map(|id| {
+            let r = unsafe { CGDisplayBounds(*id) };
+            Monitor { x: r.x as i32, y: r.y as i32, width: r.width as i32, height: r.height as i32, primary: *id == main }
+        }).collect()
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
     pub fn list() -> Vec<super::Monitor> {
         Vec::new()

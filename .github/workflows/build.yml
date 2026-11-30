@@ -76,20 +76,91 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  macos:
+    if: github.event.repository.private == false
+    strategy:
+      fail-fast: false
+      matrix:
+        # Apple Silicon, puis Intel.
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: never
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            !target/macos
+          key: cargo-${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'installer/macos-ffmpeg.sh') }}
+          restore-keys: cargo-${{ matrix.os }}-
+
+      - name: FFmpeg
+        run: |
+          brew install --quiet meson ninja nasm pkgconf
+          ff=$(bash installer/macos-ffmpeg.sh)
+          echo "RYTHMEO_FFMPEG=$ff" >> "$GITHUB_ENV"
+
+      - name: Tests, avec le FFmpeg livré
+        run: cargo test --locked --workspace -- --test-threads=1
+
+      - name: Image disque
+        if: github.event_name != 'pull_request'
+        run: bash installer/macos.sh
+
+      - name: Essai de l'application
+        if: github.event_name != 'pull_request'
+        timeout-minutes: 5
+        run: bash installer/macos-test.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request' && !cancelled()
+        with:
+          name: ${{ matrix.os }}
+          path: dist/*.dmg
+          if-no-files-found: warn
+          retention-days: 14
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request' && !cancelled()
+        with:
+          name: captures-${{ matrix.os }}
+          path: dist/*.png
+          if-no-files-found: ignore
+          retention-days: 14
+
   draft:
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: build
+    # Un échec sur macOS ne bloque pas la version Windows.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/') && needs.build.result == 'success' }}
+    needs: [build, macos]
     runs-on: windows-2025
     timeout-minutes: 15
     permissions:
       contents: write
       actions: read
     steps:
-      - name: Récupérer le setup
+      - name: Récupérer les fichiers
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download ${{ github.run_id }} -R ${{ github.repository }} -n setup -D dist
+          MACOS: ${{ needs.macos.result }}
+        run: |
+          gh run download ${{ github.run_id }} -R ${{ github.repository }} -n setup -D dist
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if ($env:MACOS -eq 'success') {
+            foreach ($n in 'macos-15', 'macos-15-intel') {
+              gh run download ${{ github.run_id }} -R ${{ github.repository }} -n $n -D dist
+              if ($LASTEXITCODE -ne 0) { exit 1 }
+            }
+          }
 
       - name: Version en brouillon
         shell: pwsh
@@ -97,7 +168,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          $exe = Get-Item dist/*.exe
-          $sum = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
-          "SHA-256 de ``$($exe.Name)`` : ``$sum``" | Out-File notes.md -Encoding utf8
-          gh release create $env:TAG $exe -R ${{ github.repository }} --draft --verify-tag --title "Rythmeo $($env:TAG.Substring(1))" --generate-notes --notes-file notes.md
+          $files = @(Get-Item dist/*.exe, dist/*.dmg -ErrorAction SilentlyContinue)
+          $files | ForEach-Object { "SHA-256 de ``$($_.Name)`` : ``$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())``"; '' } | Out-File notes.md -Encoding utf8
+          gh release create $env:TAG @($files.FullName) -R ${{ github.repository }} --draft --verify-tag --title "Rythmeo $($env:TAG.Substring(1))" --generate-notes --notes-file notes.md

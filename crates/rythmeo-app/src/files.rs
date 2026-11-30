@@ -372,7 +372,7 @@ impl App {
 
     /// Écrit une sauvegarde horodatée du document en cours.
     pub fn write_backup(&self) -> Result<(), String> {
-        let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+        let now = time::OffsetDateTime::now_utc().to_offset(*CLOCK.get().unwrap_or(&time::UtcOffset::UTC));
         let stamp = now.format(time::macros::format_description!("[year]-[month]-[day] [hour]h[minute]")).unwrap_or_default();
         let dir = autosave_dir();
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -512,6 +512,13 @@ fn prune_backups(dir: &Path, stem: &str) {
 fn newer_backup(path: &Path) -> Option<PathBuf> {
     let saved = std::fs::metadata(path).ok()?.modified().ok()?;
     backups(&autosave_dir(), &path.file_stem()?.to_string_lossy()).pop().filter(|b| b.0 > saved).map(|b| b.1)
+}
+
+static CLOCK: std::sync::OnceLock<time::UtcOffset> = std::sync::OnceLock::new();
+
+/// Retient l'heure locale : hors de Windows, elle ne se lit sûrement qu'avec un seul fil.
+pub fn init_clock() {
+    let _ = CLOCK.set(time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC));
 }
 
 #[cfg(test)]

@@ -98,6 +98,8 @@ impl App {
     pub fn new(cc: &eframe::CreationContext, file: Option<PathBuf>) -> Self {
         let settings = Settings::load();
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        #[cfg(target_os = "macos")]
+        crate::mac::attach(&cc.egui_ctx);
         let mut app = App {
             doc: Document::new(),
             history: History::default(),
@@ -473,6 +475,8 @@ impl App {
                     if self.editing.is_some() {
                         match t.as_str() {
                             "²" => self.attach_caret(-1),
+                            // Même touche, sur un clavier Apple.
+                            "@" if cfg!(target_os = "macos") => self.attach_caret(-1),
                             "&" => self.attach_caret(1),
                             _ => self.type_text(&t),
                         }
@@ -1168,6 +1172,16 @@ impl eframe::App for App {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if let Some(p) = dropped.first() {
             self.dropped(p);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            for p in crate::mac::take_files() {
+                self.dropped(&p);
+            }
+            crate::mac::set_unsaved(self.dirty || self.editing.is_some());
+            if crate::mac::take_quit() {
+                self.run(Cmd::Quit, ctx);
+            }
         }
         // La fenêtre s'affiche d'abord : ouvrir une vidéo peut prendre un moment.
         if let Some((n, f)) = self.pending.take() {
