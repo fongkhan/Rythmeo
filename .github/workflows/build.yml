@@ -100,14 +100,31 @@ jobs:
             ~/.cargo/git
             target
             !target/macos
-          key: cargo-${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'installer/macos-ffmpeg.sh') }}
+            !target/macos-ffmpeg
+          key: cargo-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: cargo-${{ matrix.os }}-
+
+      # À part, et gardé même si la suite échoue : sa construction est longue.
+      - id: ffmpeg
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/macos-ffmpeg/out
+          key: ffmpeg-${{ matrix.os }}-${{ hashFiles('installer/macos-ffmpeg.sh') }}
+
+      - name: Outils
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: brew install --quiet meson ninja nasm pkgconf
 
       - name: FFmpeg
         run: |
-          brew install --quiet meson ninja nasm pkgconf
           ff=$(bash installer/macos-ffmpeg.sh)
           echo "RYTHMEO_FFMPEG=$ff" >> "$GITHUB_ENV"
+
+      - if: steps.ffmpeg.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/macos-ffmpeg/out
+          key: ffmpeg-${{ matrix.os }}-${{ hashFiles('installer/macos-ffmpeg.sh') }}
 
       - name: Tests, avec le FFmpeg livré
         run: cargo test --locked --workspace -- --test-threads=1

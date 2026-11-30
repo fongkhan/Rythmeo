@@ -447,7 +447,8 @@ fn generate(name: &str, args: &[&str]) -> Option<PathBuf> {
         return None;
     }
     let p = dir().join(name);
-    let ok = std::process::Command::new(rythmeo_media::tool("ffmpeg")).args(["-v", "error", "-y"]).args(args).arg(&p).status().unwrap();
+    // `-strict -2` : sans libopus, FFmpeg n'a qu'un encodeur Opus expérimental.
+    let ok = std::process::Command::new(rythmeo_media::tool("ffmpeg")).args(["-v", "error", "-y"]).args(args).args(["-strict", "-2"]).arg(&p).status().unwrap();
     assert!(ok.success(), "{name}");
     Some(p)
 }
