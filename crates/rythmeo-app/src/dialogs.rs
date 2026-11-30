@@ -7,6 +7,7 @@ use crate::settings::Settings;
 use base64::Engine;
 use rythmeo_core::export::{RoleList, ScriptKind, ScriptOptions};
 use rythmeo_core::subtitles::{self, Cue};
+use rythmeo_core::stats::{self, RoleStats};
 use rythmeo_core::{verify::Problem, Bookmark, Document, Gender, Header, Role, PALETTE};
 use rythmeo_media::{probe, shots, source};
 use std::path::PathBuf;
@@ -39,11 +40,14 @@ pub enum Dialog {
     Shift { tc: String, left: bool, error: String, before: Box<Document> },
     Prefs(Box<Settings>),
     Verify(Vec<Problem>),
+    Stats(Vec<RoleStats>),
     /// Copie de travail en cours pour une vidéo difficile.
     Preparing { path: PathBuf, adopt: bool, why: &'static str, done: f64, total: f64 },
     Shortcuts,
     Notes,
     About,
+    /// Première question sur la recherche de mises à jour.
+    AskUpdates,
     /// Nouvelle version proposée.
     Update { release: updates::Release, download: Option<updates::Download>, error: String },
     /// Page pour les tablettes : adresse choisie.
@@ -104,12 +108,13 @@ impl Dialog {
             Dialog::Shift { .. } => "Décalage de la rythmo",
             Dialog::Prefs(_) => "Préférences",
             Dialog::Verify(_) => "Vérification",
+            Dialog::Stats(_) => "Statistiques par rôle",
             Dialog::Preparing { .. } => "Préparation de la vidéo",
             Dialog::Shortcuts => "Raccourcis clavier",
             Dialog::Notes => "Notes de version",
             Dialog::About => "À propos de Rythmeo",
             Dialog::Tablets { .. } => "Tablettes",
-            Dialog::Update { .. } => "Mise à jour",
+            Dialog::AskUpdates | Dialog::Update { .. } => "Mise à jour",
         }
     }
 }
@@ -448,7 +453,7 @@ impl App {
                 self.settings.save();
                 None
             }
-            Dialog::Bookmarks | Dialog::Verify(_) | Dialog::Shortcuts | Dialog::Notes | Dialog::About | Dialog::Tablets { .. } | Dialog::Update { .. } => None,
+            Dialog::Bookmarks | Dialog::Verify(_) | Dialog::Stats(_) | Dialog::Shortcuts | Dialog::Notes | Dialog::About | Dialog::Tablets { .. } | Dialog::AskUpdates | Dialog::Update { .. } => None,
         }
     }
 
@@ -933,36 +938,87 @@ impl App {
                 ui.label("Décalage de l'écran principal par rapport à l'écran de contrôle :");
                 ui.add(egui::Slider::new(&mut s.main_delay_ms, -500..=500).suffix(" ms"));
                 #[cfg(windows)]
-                {
+                if !crate::package::from_store() {
                     ui.add_space(6.0);
                     ui.strong("Fichiers .detx dans Windows");
                     self.association_ui(ui);
                 }
                 ui.add_space(6.0);
-                ui.strong("Mises à jour");
-                ui.checkbox(&mut s.check_updates, "Chercher une nouvelle version au lancement (une fois par jour, sur GitHub)");
+                ui.strong("Son");
+                ui.label("Retard du son à compenser, en plus de celui qu'annonce la carte son (casque Bluetooth…) :");
+                ui.add(egui::Slider::new(&mut s.audio_latency_ms, 0..=500).suffix(" ms"));
+                if !crate::package::from_store() {
+                    ui.add_space(6.0);
+                    ui.strong("Mises à jour");
+                    let mut on = s.check_updates && s.updates_asked;
+                    if ui.checkbox(&mut on, "Chercher une nouvelle version au lancement (une fois par jour, sur GitHub)").changed() {
+                        (s.check_updates, s.updates_asked) = (on, true);
+                    }
+                }
                 buttons(ui, "OK", false)
             }
-            Dialog::Verify(list) => {
-                ui.label(match list.len() {
-                    1 => "1 erreur détectée.".to_string(),
-                    n => format!("{n} erreurs détectées."),
+            Dialog::Stats(rows) => {
+                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                    egui::Grid::new("stats").num_columns(8).striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
+                        for h in ["Rôle", "Phrases", "Réactions", "Lignage", "Boucles", "Temps", "Première", "Dernière"] {
+                            ui.strong(h);
+                        }
+                        ui.end_row();
+                        for r in rows.iter() {
+                            ui.label(&r.name);
+                            for n in [r.lines, r.reactions, r.lineage, r.loops] {
+                                ui.monospace(n.to_string());
+                            }
+                            ui.monospace(self.doc.rate.duration(r.frames));
+                            for f in [r.first, r.last] {
+                                ui.monospace(f.map_or(String::new(), |f| self.doc.rate.format(f)));
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    if rows.is_empty() {
+                        ui.weak("Aucun rôle.");
+                    }
                 });
+                ui.add_space(6.0);
+                let sum = |f: fn(&RoleStats) -> usize| rows.iter().map(f).sum::<usize>();
+                ui.label(format!("Total : phrases {}, réactions {}, lignage {}.", sum(|r| r.lines), sum(|r| r.reactions), sum(|r| r.lineage)));
+                ui.weak("Lignage : 50 caractères par ligne, réactions exclues. Temps : phrases superposées comptées une fois.");
+                ui.horizontal(|ui| {
+                    if ui.button("Copier").clicked() {
+                        ui.ctx().copy_text(stats::table(&self.doc, rows, '\t'));
+                    }
+                    if ui.button("Enregistrer en CSV…").clicked() {
+                        self.save_stats(rows);
+                    }
+                });
+                close_button(ui)
+            }
+            Dialog::Verify(list) => {
+                let errors = list.iter().filter(|p| p.is_error()).count();
+                let count = |n: usize, s: &str| format!("{n} {s}{}", if n > 1 { "s" } else { "" });
+                ui.label(format!("{}, {}.", count(errors, "erreur"), count(list.len() - errors, "avertissement")));
                 let mut go = None;
                 egui::ScrollArea::vertical().max_height(220.0).min_scrolled_height(220.0).show(ui, |ui| {
                     ui.set_min_width(420.0);
                     for p in list.iter() {
-                        if ui.selectable_label(false, format!("{}   {}", self.doc.rate.format(p.frame), p.message())).clicked() {
+                        let at = if p.line.is_some() { self.doc.rate.format(p.frame) } else { "—".into() };
+                        let mut text = egui::RichText::new(format!("{at}   {}", p.message()));
+                        if !p.is_error() {
+                            text = text.color(ui.visuals().warn_fg_color);
+                        }
+                        if ui.selectable_label(false, text).clicked() {
                             go = Some(p.clone());
                         }
                     }
                 });
                 if let Some(p) = go {
-                    if p.line < self.doc.lines.len() {
-                        self.goto_line(p.line);
-                        if p.no_role {
+                    // La liste date de l'ouverture : la phrase a pu disparaître depuis.
+                    if let Some(i) = p.line.filter(|i| *i < self.doc.lines.len()) {
+                        self.goto_line(i);
+                        if p.no_role() {
                             // Comme l'original, un rôle manquant ouvre la liste des rôles.
-                            *next = Some(Dialog::Roles { sel: None, then: RoleThen { target: Some(p.line), required: false, edit: false } });
+                            *next = Some(Dialog::Roles { sel: None, then: RoleThen { target: Some(i), required: false, edit: false } });
                         }
                     }
                 }
@@ -1027,6 +1083,29 @@ impl App {
                     ui.label(include_str!("../../../CHANGELOG.md"));
                 });
                 Answer::None
+            }
+            Dialog::AskUpdates => {
+                ui.set_max_width(440.0);
+                ui.label("Rythmeo peut chercher une nouvelle version une fois par jour, en demandant à GitHub le numéro de la dernière.");
+                ui.weak("Ni vos projets ni leurs noms ne sont envoyés. Rien n'est installé sans votre accord. Ce choix se change dans les préférences.");
+                ui.add_space(8.0);
+                let mut answer = None;
+                ui.horizontal(|ui| {
+                    if ui.button("Oui, chercher").clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button("Non").clicked() {
+                        answer = Some(false);
+                    }
+                });
+                // Fermer sans répondre : la question reviendra, et rien n'est cherché d'ici là.
+                let Some(yes) = answer else { return Answer::None };
+                (self.settings.updates_asked, self.settings.check_updates) = (true, yes);
+                self.settings.save();
+                if yes {
+                    self.search_update(&ui.ctx().clone(), false);
+                }
+                Answer::Cancel
             }
             Dialog::Update { release, download, error } => {
                 ui.set_max_width(480.0);

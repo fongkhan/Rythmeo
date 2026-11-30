@@ -14,7 +14,9 @@ fn main() {
     #[cfg(windows)]
     {
         let mut r = winresource::WindowsResource::new();
-        r.set_icon(path.to_str().unwrap()).set("ProductName", "Rythmeo").set("FileDescription", "Rythmeo");
+        r.set_icon(path.to_str().unwrap()).set("ProductName", "Rythmeo").set("FileDescription", "Rythmeo")
+            .set("CompanyName", "Projet Rythmeo").set("LegalCopyright", "Logiciel libre, GNU GPL version 3")
+            .set("OriginalFilename", "rythmeo.exe").set("InternalName", "rythmeo");
         if let Err(e) = r.compile() {
             // Sans le SDK Windows, l'application se construit quand même, sans icône.
             println!("cargo:warning=icône non intégrée : {e}");

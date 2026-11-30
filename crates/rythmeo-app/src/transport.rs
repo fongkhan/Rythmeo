@@ -65,7 +65,9 @@ impl Transport {
                 return;
             }
             self.waiting = None;
-            self.rebase(self.start_pos);
+            // Le son peut avoir un peu d'avance sur ce premier regard.
+            let late = audio.filter(|_| self.rate > 0.0).unwrap_or(0.0);
+            self.rebase(self.start_pos + late * fps);
         }
         self.pos = self.base_pos + self.base_time.elapsed().as_secs_f64() * fps * self.rate;
         if let Some(a) = audio.filter(|_| self.rate > 0.0) {

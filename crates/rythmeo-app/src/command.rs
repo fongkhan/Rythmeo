@@ -10,7 +10,7 @@ pub enum Cmd {
     Undo, Redo, Cut, Copy, Paste, SelectAll, Find, Replace,
     TrackStep(i8), Track(u8), Sign(SignKind), Loop, Shot, MoveSign(i64), Delete, DeleteSign, Attach(i64), Detach, DetachAll,
     ChangeKind(SignKind), ToggleEdit, Cancel, DeleteLine, MoveTrack(u8), Off, SetRole(Option<String>), Roles,
-    DetectShots, Verify, Shift, Prefs,
+    DetectShots, Verify, Stats, Shift, Prefs,
     PlayPause, PlayLoop, Play(f64), Stop, Step(i64), Sign1(i8), Line(i8), RoleLine(i8), LoopStep(i8),
     Timestamp, Goto, Mark, DeleteMark, GotoFrame(i64),
     ToggleText, ToggleGrid, ToggleWave, Fullscreen, Zoom(f32), Deinterlace, HighQuality, ControlScreen, Tablets, ActorScreen(Option<usize>), ActorOff, ActorAtStart, ActorImage, ActorRole(Option<String>), ActorZoom(f32),

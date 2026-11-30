@@ -21,6 +21,10 @@ struct Session {
 struct Shared {
     session: Mutex<Option<Arc<Session>>>,
     volume: AtomicU32,
+    /// Délai annoncé par la carte son, en microsecondes.
+    latency: AtomicU32,
+    /// Délai ajouté par l'utilisateur (Bluetooth…), en microsecondes.
+    extra: AtomicU32,
 }
 
 pub struct AudioOut {
@@ -35,7 +39,7 @@ impl AudioOut {
         let dev = cpal::default_host().default_output_device().ok_or("Aucune sortie audio.")?;
         let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
         let (sample_rate, channels) = (cfg.sample_rate().0, cfg.channels() as usize);
-        let shared = Arc::new(Shared { session: Mutex::new(None), volume: AtomicU32::new(1f32.to_bits()) });
+        let shared = Arc::new(Shared { session: Mutex::new(None), volume: AtomicU32::new(1f32.to_bits()), latency: AtomicU32::new(0), extra: AtomicU32::new(0) });
         let s2 = shared.clone();
         use cpal::SampleFormat as F;
         let c = cfg.config();
@@ -54,6 +58,16 @@ impl AudioOut {
 
     pub fn set_volume(&self, v: f32) {
         self.shared.volume.store(v.to_bits(), Relaxed);
+    }
+
+    /// Délai supplémentaire entre l'envoi du son et son écoute, en millisecondes.
+    pub fn set_extra_latency(&self, ms: u32) {
+        self.shared.extra.store(ms.min(2000) * 1000, Relaxed);
+    }
+
+    /// Délai total pris en compte, en secondes.
+    pub fn latency(&self) -> f64 {
+        (self.shared.latency.load(Relaxed) + self.shared.extra.load(Relaxed)) as f64 / 1e6
     }
 
     /// Lance la lecture à `start` secondes (négatif : silence avant le début du fichier).
@@ -101,13 +115,18 @@ impl AudioOut {
         }
     }
 
-    /// Durée de média restituée depuis `play`, en secondes ; `None` tant que rien n'est sorti.
+    /// Durée de média entendue depuis `play`, en secondes ; `None` tant que rien ne s'entend.
     pub fn elapsed(&self) -> Option<f64> {
         let g = self.shared.session.lock().unwrap();
         let s = g.as_ref()?;
         let n = s.played.load(Relaxed);
-        (n > 0).then(|| n as f64 / self.sample_rate as f64 * s.rate)
+        heard(n as f64 / self.sample_rate as f64, self.latency()).map(|t| t * s.rate)
     }
+}
+
+/// Secondes entendues, sur `sent` secondes confiées à la carte son.
+fn heard(sent: f64, latency: f64) -> Option<f64> {
+    Some(sent - latency).filter(|t| sent > 0.0 && *t > 0.0)
 }
 
 impl Drop for AudioOut {
@@ -142,7 +161,12 @@ where
     T: cpal::SizedSample + cpal::FromSample<f32>,
 {
     let mut mix: Vec<f32> = Vec::new();
-    dev.build_output_stream(cfg, move |out: &mut [T], _| {
+    dev.build_output_stream(cfg, move |out: &mut [T], info: &cpal::OutputCallbackInfo| {
+        let t = info.timestamp();
+        // Un délai absurde vient d'un pilote qui ne sait pas le dire.
+        if let Some(d) = t.playback.duration_since(&t.callback).filter(|d| d.as_millis() < 1000) {
+            shared.latency.store(d.as_micros() as u32, Relaxed);
+        }
         mix.resize(out.len(), 0.0);
         fill(&shared, &mut mix, channels);
         for (o, s) in out.iter_mut().zip(&mix) {
@@ -195,6 +219,14 @@ fn tempo_filter(rate: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sound_is_heard_after_the_latency() {
+        assert_eq!(heard(0.0, 0.0), None);
+        assert_eq!(heard(0.1, 0.25), None, "pas encore entendu");
+        assert!((heard(0.5, 0.2).unwrap() - 0.3).abs() < 1e-9);
+        assert_eq!(heard(0.01, 0.0), Some(0.01));
+    }
 
     #[test]
     fn tempo() {

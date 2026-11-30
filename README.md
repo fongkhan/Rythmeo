@@ -7,7 +7,10 @@ Réécriture indépendante de Cappella 3.7 (Chinkel S. A., 2011), sans code, ic�
 
 Lancer `Rythmeo-Setup-x.y.z.exe` : FFmpeg est inclus, rien d'autre n'est nécessaire (Windows 10 ou 11, 64 bits).
 L'installation se fait sans droits administrateur et ne touche pas à l'ancien Cappella.
-Le fichier n'est pas signé : Windows peut afficher un avertissement SmartScreen (« Informations complémentaires », puis « Exécuter quand même »).
+Le fichier n'est pas signé : Windows affiche un avertissement SmartScreen, parce qu'il ne connaît ni l'éditeur ni ce fichier récent, et non parce
+qu'il y a trouvé un danger. Téléchargez-le seulement depuis la [page des versions](https://github.com/fongkhan/Rythmeo/releases), comparez son empreinte à celle de la page
+(`Get-FileHash Rythmeo-Setup-x.y.z.exe`), puis choisissez « Informations complémentaires » et « Exécuter quand même ».
+Le chemin vers une version sans avertissement est décrit dans [docs/signature.md](docs/signature.md).
 
 ### macOS (expérimental)
 
@@ -25,8 +28,15 @@ La liaison n'est pas chiffrée (HTTP) : à réserver à un réseau de confiance.
 
 ## Mises à jour
 
-Au lancement, une fois par jour, Rythmeo demande à GitHub le numéro de la dernière version (désactivable dans les préférences).
+Avec votre accord, demandé au premier lancement, Rythmeo demande une fois par jour à GitHub le numéro de la dernière version
+(réglable dans les préférences).
+La version du Microsoft Store ne fait pas cette recherche : le Store la met à jour.
 Rien n'est téléchargé sans accord. L'installateur reçu n'est lancé que si son empreinte SHA-256 est celle publiée par GitHub.
+
+## Confidentialité
+
+Rythmeo n'envoie aucune information à d'autres ordinateurs, sauf demande de la personne qui l'utilise : recherche de mises à jour sur GitHub (après accord),
+partage avec les tablettes du réseau local, ouverture d'une page web. Il ne contient ni publicité ni mesure d'audience.
 
 ## Vidéo et son
 
@@ -58,7 +68,7 @@ bash installer/macos.sh
 ```
 
 L'action GitHub `build.yml` (dépôts publics seulement) lance les tests avec le FFmpeg livré, construit le setup et l'essaie (`installer/test.ps1`).
-Pousser une étiquette `v0.5.0` (égale à la version de `Cargo.toml`) prépare une version en brouillon, à relire puis à publier.
+Pousser une étiquette `v0.6.0` (égale à la version de `Cargo.toml`) prépare une version en brouillon, à relire puis à publier.
 Les idées à venir sont dans [docs/pistes.md](docs/pistes.md).
 
 ## Associer les fichiers `.detx`

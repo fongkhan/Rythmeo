@@ -438,6 +438,12 @@ impl App {
         self.export("SOUS-TITRE", "Sous-titres", "txt,srt", move |p| if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("srt")) { srt } else { txt });
     }
 
+    pub fn save_stats(&mut self, rows: &[rythmeo_core::stats::RoleStats]) {
+        // Avec BOM : sans lui, Excel lit mal les accents.
+        let t = format!("\u{feff}{}", rythmeo_core::stats::table(&self.doc, rows, ';'));
+        self.export("STATISTIQUES", "Tableau", "csv", move |_| t);
+    }
+
     fn export(&mut self, suffix: &str, filter: &str, exts: &str, content: impl FnOnce(&Path) -> String) {
         let exts: Vec<&str> = exts.split(',').collect();
         let mut d = FileDialog::new().set_file_name(format!("{} - {suffix}.{}", self.stem(), exts[0]));

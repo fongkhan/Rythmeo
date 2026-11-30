@@ -11,6 +11,10 @@
 AppId={{3E9C1D52-8A46-4F0B-A7D3-51B7E2C6F094}
 AppName={#AppName}
 AppVersion={#AppVersion}
+AppPublisher=Projet Rythmeo
+AppCopyright=Logiciel libre, GNU GPL version 3
+VersionInfoCompany=Projet Rythmeo
+VersionInfoCopyright=Logiciel libre, GNU GPL version 3
 AppPublisherURL={#Url}
 AppSupportURL={#Url}/issues
 DefaultDirName={autopf}\Rythmeo

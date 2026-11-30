@@ -11,6 +11,8 @@ pub struct Settings {
     pub control_screen_at_start: bool,
     /// Décalage de l'écran principal par rapport à l'écran de contrôle, en millisecondes.
     pub main_delay_ms: i32,
+    /// Retard du son ajouté à celui qu'annonce la carte son.
+    pub audio_latency_ms: u32,
     pub dark: bool,
     pub zoom: f32,
     pub volume: f32,
@@ -25,6 +27,8 @@ pub struct Settings {
     pub waveform: bool,
     /// Chercher une nouvelle version au lancement, une fois par jour.
     pub check_updates: bool,
+    /// La question a été posée : rien n'est demandé à GitHub avant.
+    pub updates_asked: bool,
     /// Dernière recherche, en secondes Unix.
     pub last_update_check: u64,
     /// Version que l'utilisateur ne veut pas qu'on lui propose.
@@ -59,7 +63,9 @@ impl Default for Settings {
             ask_role: true,
             waveform: true,
             check_updates: true,
+            updates_asked: false,
             last_update_check: 0,
+            audio_latency_ms: 0,
             skip_version: None,
             actor_image: true,
             actor_zoom: 1.6,

@@ -1,3 +1,10 @@
+Rythmeo 0.6.0
+
+- Le retard de la carte son est compensé ; un réglage s'y ajoute pour un casque Bluetooth (Préférences).
+- La recherche de mises à jour demande d'abord l'accord.
+- Statistiques par rôle (lignage, boucles, temps de parole), à copier ou enregistrer en CSV.
+- La vérification (F4) signale aussi les textes trop rapides, les phrases simultanées d'un même rôle, celles hors boucle et les rôles muets.
+
 Rythmeo 0.5.0
 
 - Page pour tablettes et téléphones sur le réseau local (Affichage > Tablettes).

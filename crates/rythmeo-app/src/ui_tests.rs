@@ -220,7 +220,7 @@ fn every_dialog_opens() {
     let ctx = h.ctx.clone();
     for (c, name) in [
         (Cmd::Goto, "goto"), (Cmd::Find, "find"), (Cmd::Replace, "replace"), (Cmd::Roles, "roles"), (Cmd::Properties, "props"), (Cmd::ExportScript, "export"),
-        (Cmd::Shift, "shift"), (Cmd::Prefs, "prefs"), (Cmd::Verify, "verify"), (Cmd::Shortcuts, "shortcuts"), (Cmd::About, "about"), (Cmd::Tablets, "tablettes"),
+        (Cmd::Shift, "shift"), (Cmd::Prefs, "prefs"), (Cmd::Verify, "verify"), (Cmd::Stats, "stats"), (Cmd::Shortcuts, "shortcuts"), (Cmd::About, "about"), (Cmd::Tablets, "tablettes"),
         (Cmd::Mark, "mark"), (Cmd::DeleteMark, "marks"), (Cmd::Timestamp, "timestamp"),
     ] {
         h.state_mut().run(c, &ctx);
@@ -795,6 +795,24 @@ fn update_is_offered_without_disturbing() {
     assert!(h.state().update_check.is_none(), "les essais n'interrogent pas le réseau");
 }
 
+#[test]
+fn nothing_is_searched_before_asking() {
+    let mut h = harness(None);
+    assert!(!h.state().settings.updates_asked && !h.state().ask_updates, "les essais ne posent pas la question");
+    h.state_mut().ask_updates = true;
+    h.step();
+    h.step();
+    assert!(matches!(h.state().dialog, Some(crate::dialogs::Dialog::AskUpdates)));
+    for _ in 0..4 {
+        h.step();
+    }
+    shot(&mut h, "question-maj");
+    h.press_key(Key::Escape);
+    h.step();
+    h.step();
+    assert!(h.state().dialog.is_none() && !h.state().settings.updates_asked && h.state().update_check.is_none());
+}
+
 /// Sert la page des tablettes sur cette machine, pour l'essayer dans un navigateur :
 /// `RYTHMEO_PAGE=fichier cargo test -p rythmeo-app tablet_page -- --ignored` écrit l'adresse dans le fichier.
 #[test]
@@ -880,4 +898,73 @@ fn actor_screen() {
     h.step();
     assert!(h.state().actor.as_ref().is_some_and(|a| a.monitor.is_none()));
     h.state_mut().run(Cmd::ActorOff, &ctx);
+}
+
+/// Captures de la fiche du Microsoft Store, sur une scène inventée :
+/// `RYTHMEO_SHOTS=dossier cargo test -p rythmeo-app store_shots -- --ignored`
+#[test]
+#[ignore]
+fn store_shots() {
+    dir();
+    let film = dir().join("Le phare.mp4");
+    // Le soleil, puis le ciel et la mer, pour chaque composante.
+    let plane = |sun: u8, sky: &str, sea: &str| format!("if(lt(hypot(X-W*0.68,Y-H*0.5),70)*lt(Y,H*0.62),{sun},if(lt(Y,H*0.62),{sky},{sea}))");
+    let sky = format!("geq=r='{}':g='{}':b='{}'", plane(255, "24+Y*0.28", "14"), plane(196, "30+Y*0.1", "40"), plane(120, "88-Y*0.04", "72"));
+    let hill = "drawbox=x=250:y=180:w=52:h=300:color=0x0a0d16:t=fill,drawbox=x=238:y=160:w=76:h=26:color=0xffd98a:t=fill,                drawbox=x=232:y=148:w=88:h=14:color=0x0a0d16:t=fill,drawbox=x=0:y=470:w=560:h=250:color=0x0a0d16:t=fill";
+    let vf = format!("{sky},{hill},loop=loop=749:size=1,setpts=N/25/TB,format=yuv420p").replace(' ', "");
+    let ok = std::process::Command::new(rythmeo_media::tool("ffmpeg"))
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=black:s=1280x720:r=25:d=0.04,format=gbrp", "-f", "lavfi", "-i"])
+        .arg("aevalsrc=0.5*sin(2*PI*170*t)*abs(sin(2.3*t))*abs(sin(11*t)):d=30")
+        .args(["-vf", &vf, "-timecode", "01:00:00:00", "-c:v", "mpeg4", "-q:v", "2", "-c:a", "aac", "-shortest"])
+        .arg(&film).status().unwrap();
+    assert!(ok.success());
+    let mut h = Harness::builder().with_size(Vec2::new(1920.0, 1080.0)).with_max_steps(4).build_eframe(|cc| App::new(cc, None));
+    settle(&mut h);
+    open_media(&mut h, &film);
+    wait_video(&mut h);
+    let t0 = h.state().doc.header.timestamp;
+    let doc = &mut h.state_mut().doc;
+    let roles: Vec<_> = [("Zoé", [224, 64, 96]), ("Le gardien", [40, 110, 200]), ("Malo", [30, 140, 70])].iter().map(|(n, c)| {
+        let id = doc.add_role(n).unwrap();
+        doc.roles.iter_mut().find(|r| r.id == id).unwrap().color = *c;
+        id
+    }).collect();
+    let lines: [(i64, i64, usize, u8, &str); 9] = [
+        (10, 60, 0, 0, "Tu as vu la lumière, là-bas ?"), (66, 108, 1, 1, "C'est le vieux phare."), (84, 128, 2, 2, "Il est éteint depuis dix ans !"),
+        (134, 186, 0, 0, "Alors, qui l'a rallumé ?"), (192, 240, 1, 1, "Personne n'y monte plus."), (246, 300, 2, 2, "Moi, j'y suis monté hier soir."),
+        (306, 350, 0, 0, "Tout seul ?"), (356, 420, 2, 2, "Avec une lampe et du courage."), (426, 480, 1, 1, "Surtout une lampe."),
+    ];
+    for (a, b, role, track, text) in lines {
+        let n = text.chars().count();
+        let sign = |frame, kind, anchor| rythmeo_core::Sign { frame: t0 + frame, kind, anchor };
+        doc.lines.push(rythmeo_core::Line {
+            role: Some(roles[role].clone()), track, text: text.into(),
+            signs: vec![
+                sign(a, SignKind::InOpen, None), sign(a + (b - a) * 2 / 5, SignKind::Mpb, Some(n * 2 / 5)),
+                sign(a + (b - a) * 7 / 10, SignKind::Neutral, Some(n * 7 / 10)), sign(b, SignKind::OutClose, Some(n)),
+            ],
+            ..Default::default()
+        });
+    }
+    doc.add_loop(t0 + 2).unwrap();
+    doc.add_loop(t0 + 244).unwrap();
+    doc.shots.extend([t0 + 63, t0 + 131, t0 + 189]);
+    h.state_mut().goto(t0 + 70);
+    wait_video(&mut h);
+    let ctx = h.ctx.clone();
+    let take = |h: &mut H, name: &str| {
+        for _ in 0..8 {
+            h.step();
+        }
+        shot(h, name);
+    };
+    take(&mut h, "1-detection");
+    h.state_mut().run(Cmd::Stats, &ctx);
+    take(&mut h, "2-statistiques");
+    h.state_mut().dialog = None;
+    h.state_mut().run(Cmd::Replace, &ctx);
+    take(&mut h, "3-rechercher");
+    h.state_mut().dialog = None;
+    h.state_mut().run(Cmd::Roles, &ctx);
+    take(&mut h, "4-roles");
 }

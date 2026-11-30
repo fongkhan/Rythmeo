@@ -63,6 +63,11 @@ jobs:
         shell: powershell
         run: ./installer/build.ps1
 
+      - name: Paquet MSIX
+        if: github.event_name != 'pull_request'
+        shell: powershell
+        run: ./installer/msix.ps1
+
       - name: Essai du setup
         if: github.event_name != 'pull_request'
         shell: powershell

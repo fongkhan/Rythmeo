@@ -17,5 +17,5 @@ fn main() {
     }).count();
     let same = doc.lines.windows(2).filter(|w| w[0].track == w[1].track && w[0].start() == w[1].start()).count();
     let dup = doc.lines.iter().filter(|l| l.signs.windows(2).any(|w| w[0].frame == w[1].frame)).count();
-    println!("chevauchements sur une piste : {overlaps}, débuts identiques : {same}, signes superposés : {dup}, erreurs : {}", verify::verify(&doc).len());
+    println!("chevauchements sur une piste : {overlaps}, débuts identiques : {same}, signes superposés : {dup}, erreurs : {}", verify::verify(&doc).iter().filter(|p| p.is_error()).count());
 }

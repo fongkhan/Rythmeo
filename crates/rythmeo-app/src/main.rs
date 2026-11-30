@@ -10,6 +10,7 @@ mod icon;
 #[cfg(target_os = "macos")]
 mod mac;
 mod monitors;
+mod package;
 mod remote;
 mod rythmo;
 mod settings;

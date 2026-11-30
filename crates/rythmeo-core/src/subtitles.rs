@@ -284,7 +284,7 @@ mod tests {
         assert_eq!(r, Report { added: 4, skipped: 0, roles: 1 });
         let l: Vec<_> = d.lines.iter().map(|l| (l.start(), l.last_frame(), l.track, d.role_name(l))).collect();
         assert_eq!(l, [(90025, 90050, 0, "Zoé"), (90038, 90063, 1, ""), (90075, 90100, 0, "Zoé"), (90100, 90125, 0, "")], "petit chevauchement rogné");
-        assert!(crate::verify::verify(&d).iter().all(|p| !p.no_out && !p.no_text));
+        assert!(crate::verify::verify(&d).iter().all(|p| !matches!(p.kind, crate::verify::Kind::Missing { text: true, .. } | crate::verify::Kind::Missing { out: true, .. })));
         let again = crate::detx::load(&crate::detx::store(&d, "x"), None).unwrap();
         assert_eq!(again.lines, d.lines);
     }

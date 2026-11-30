@@ -22,9 +22,7 @@ Classées par intérêt pour le travail de doublage, avec une idée de l'effort 
 | Piste | Intérêt | Effort |
 |---|---|---|
 | Deux textes par phrase (VO et VF) | Adapter en gardant la VO sous les yeux ; format à étendre sans gêner DetX | L |
-| Vérifications supplémentaires | Débit trop rapide, chevauchements, phrases hors boucle, rôles inutilisés | S |
 | Correcteur orthographique | Relecture | M |
-| Statistiques par rôle | Lignage, durée et boucles à l'écran | S |
 
 ## Enregistrer et livrer
 
@@ -39,11 +37,10 @@ Classées par intérêt pour le travail de doublage, avec une idée de l'effort 
 
 | Piste | Intérêt | Effort |
 |---|---|---|
-| Signature du setup | Plus d'avertissement SmartScreen | S, payant |
+| Microsoft Store ou signature | Plus d'avertissement SmartScreen : voir [signature.md](signature.md) | S, démarche à faire |
 | Interface en anglais | Toucher d'autres studios | M |
 | Accessibilité | Lecteur d'écran sur la bande et la liste des phrases | M |
 | Décodage matériel | Copies de travail et 4K plus rapides | M |
-| Compensation de la latence de la carte son | Calage au plus juste avec une carte lente ou Bluetooth | S |
 
 ## Autres plateformes
 

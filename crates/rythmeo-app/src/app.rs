@@ -64,6 +64,8 @@ pub struct App {
     /// Page web ouverte aux tablettes du réseau local.
     pub remote: Option<crate::remote::Server>,
     pub update_check: Option<updates::Check>,
+    /// Demander si les mises à jour doivent être cherchées.
+    pub ask_updates: bool,
     /// Nouvelle version trouvée, pas encore proposée.
     pub update_found: Option<updates::Release>,
     /// Rôle mis en avant pour le comédien.
@@ -133,6 +135,7 @@ impl App {
             remote: None,
             update_check: None,
             update_found: None,
+            ask_updates: false,
             shot_job: None,
             proxy_job: None,
             audio_track: 0,
@@ -172,7 +175,9 @@ impl App {
         updates::clean_up();
         // Les essais n'interrogent jamais le réseau.
         let quiet = cfg!(test) || std::env::var_os("RYTHMEO_DATA").is_some();
-        if app.settings.check_updates && !quiet && updates::due(app.settings.last_update_check, updates::now()) {
+        let quiet = quiet || crate::package::from_store();
+        app.ask_updates = !quiet && !app.settings.updates_asked;
+        if app.settings.check_updates && app.settings.updates_asked && !quiet && updates::due(app.settings.last_update_check, updates::now()) {
             app.search_update(&cc.egui_ctx, false);
         }
         app
@@ -308,7 +313,7 @@ impl App {
         self.transport.seek(frame as f64);
     }
 
-    fn search_update(&mut self, ctx: &egui::Context, asked: bool) {
+    pub fn search_update(&mut self, ctx: &egui::Context, asked: bool) {
         let ctx = ctx.clone();
         self.update_check = Some(updates::Check::start(asked, move || ctx.request_repaint()));
     }
@@ -330,7 +335,9 @@ impl App {
         }
         // Jamais au milieu d'un travail : ni lecture, ni saisie, ni autre boîte de dialogue.
         let busy = self.dialog.is_some() || self.editing.is_some() || self.transport.playing() || self.opening() || self.drag.is_some() || self.proxy_job.is_some();
-        if !busy {
+        if !busy && std::mem::take(&mut self.ask_updates) {
+            self.open_dialog_window(Dialog::AskUpdates);
+        } else if !busy {
             if let Some(release) = self.update_found.take() {
                 self.open_dialog_window(Dialog::Update { release, download: None, error: String::new() });
             }
@@ -394,6 +401,9 @@ impl App {
     fn tick(&mut self) {
         if !self.transport.playing() {
             return;
+        }
+        if let Some(a) = &self.audio {
+            a.set_extra_latency(self.settings.audio_latency_ms);
         }
         let audio = self.audio.as_ref().and_then(AudioOut::elapsed);
         self.transport.tick(self.fps(), audio);
@@ -868,11 +878,16 @@ impl App {
                     self.say("Ouvrez d'abord une vidéo.");
                 }
             }
+            Stats => {
+                self.leave_edit();
+                let rows = rythmeo_core::stats::stats(&self.doc);
+                self.open_dialog_window(Dialog::Stats(rows));
+            }
             Verify => {
                 self.leave_edit();
                 let p = rythmeo_core::verify::verify(&self.doc);
                 if p.is_empty() {
-                    self.say("Aucune erreur détectée.");
+                    self.say("Aucune erreur ni avertissement.");
                 }
                 self.dialog = (!p.is_empty()).then_some(Dialog::Verify(p));
             }
@@ -1050,8 +1065,12 @@ impl App {
                 let _ = open::that(env!("CARGO_PKG_REPOSITORY"));
             }
             CheckUpdates => {
-                self.say("Recherche d'une mise à jour…");
-                self.search_update(ctx, true);
+                if crate::package::from_store() {
+                    self.say("Rythmeo vient du Microsoft Store, qui le met à jour.");
+                } else {
+                    self.say("Recherche d'une mise à jour…");
+                    self.search_update(ctx, true);
+                }
             }
             Updates => {
                 let _ = open::that(concat!(env!("CARGO_PKG_REPOSITORY"), "/releases"));
