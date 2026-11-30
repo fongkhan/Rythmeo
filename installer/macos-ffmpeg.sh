@@ -44,7 +44,7 @@ fetch ffmpeg https://github.com/FFmpeg/FFmpeg.git "$FFMPEG_TAG" "$FFMPEG_REV"
   PKG_CONFIG_PATH="$work/deps/lib/pkgconfig" ./configure --prefix="$work/install" --pkg-config-flags=--static \
     --disable-autodetect --enable-zlib --enable-bzlib --enable-iconv --enable-libdav1d \
     --disable-network --disable-doc --disable-ffplay --disable-debug \
-    --extra-cflags=-mmacosx-version-min=11.0 --extra-ldflags=-mmacosx-version-min=11.0
+    --extra-cflags=-mmacosx-version-min=11.0 --extra-ldflags=-mmacosx-version-min=11.0 --extra-libs=-liconv
   make -j"$(sysctl -n hw.ncpu)"
   make install
 } >&2
