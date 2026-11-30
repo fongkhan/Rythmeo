@@ -31,6 +31,7 @@ pub struct AudioOut {
 
 impl AudioOut {
     pub fn new() -> Result<Self, String> {
+        keep_audio_system();
         let dev = cpal::default_host().default_output_device().ok_or("Aucune sortie audio.")?;
         let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
         let (sample_rate, channels) = (cfg.sample_rate().0, cfg.channels() as usize);
@@ -113,6 +114,26 @@ impl Drop for AudioOut {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// Garde le système audio de Windows (COM) ouvert jusqu'à la fin du processus.
+/// cpal conserve un énumérateur global, mais referme COM avec le fil qui l'a ouvert : sans carte son
+/// pour le retenir, l'énumérateur pourrait désigner une bibliothèque déjà déchargée.
+fn keep_audio_system() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let keeper = std::thread::Builder::new().name("système audio".into()).spawn(move || {
+            drop(cpal::default_host().default_output_device());
+            let _ = tx.send(());
+            loop {
+                std::thread::park();
+            }
+        });
+        if keeper.is_ok() {
+            let _ = rx.recv();
+        }
+    });
 }
 
 /// Sortie dans le format natif de la carte son.
