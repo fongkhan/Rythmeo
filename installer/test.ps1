@@ -42,8 +42,8 @@ foreach ($ask in $false, $true) {
   $extra = $install + "/LOG=`"$log`""
   if ($ask) { $extra += '/RELANCER=1' }
   Run $setup.FullName $extra
-  $runs = @(Select-String -Path $log -Pattern 'Filename: .*\rythmeo\.exe').Count
-  Check ($runs -eq $(if ($ask) { 2 } else { 1 })) "relance : $ask"
+  $runs = @(Select-String -Path $log -CaseSensitive -SimpleMatch '-- Run entry --').Count
+  Check ($runs -eq $(if ($ask) { 2 } else { 1 })) "relance : $ask ($runs programmes lancés)"
 }
 Start-Sleep -Seconds 2
 Get-Process rythmeo -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$dir\rythmeo.exe" } | Stop-Process -Force -Confirm:$false
