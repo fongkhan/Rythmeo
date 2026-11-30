@@ -219,7 +219,7 @@ fn every_dialog_opens() {
     text(&mut h, "2");
     let ctx = h.ctx.clone();
     for (c, name) in [
-        (Cmd::Goto, "goto"), (Cmd::Find, "find"), (Cmd::Roles, "roles"), (Cmd::Properties, "props"), (Cmd::ExportScript, "export"),
+        (Cmd::Goto, "goto"), (Cmd::Find, "find"), (Cmd::Replace, "replace"), (Cmd::Roles, "roles"), (Cmd::Properties, "props"), (Cmd::ExportScript, "export"),
         (Cmd::Shift, "shift"), (Cmd::Prefs, "prefs"), (Cmd::Verify, "verify"), (Cmd::Shortcuts, "shortcuts"), (Cmd::About, "about"),
         (Cmd::Mark, "mark"), (Cmd::DeleteMark, "marks"), (Cmd::Timestamp, "timestamp"),
     ] {
@@ -646,4 +646,124 @@ fn loop_playback_repeats_the_line() {
     assert!(turns >= 2, "{turns} reprises");
     key(&mut h, Key::Space, Modifiers::NONE);
     assert!(h.state().repeat.is_none() && !h.state().transport.playing());
+}
+
+/// Un SRT glissé dans la fenêtre devient des phrases, annulables en une fois.
+#[test]
+fn subtitles_import() {
+    use crate::dialogs::Dialog;
+    let mut h = harness(None);
+    h.state_mut().doc.header.timestamp = 90000;
+    let srt = dir().join("dialogue.srt");
+    // Windows-1252, comme beaucoup de vieux fichiers.
+    std::fs::write(&srt, b"1\r\n00:00:01,000 --> 00:00:02,000\r\nUn \xe9t\xe9\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,000\r\n[rires]\r\n").unwrap();
+    h.state_mut().dropped(&srt);
+    for _ in 0..6 {
+        h.step();
+    }
+    shot(&mut h, "sous-titres");
+    let Some(Dialog::Subtitles { cues, opt, tc, .. }) = &mut h.state_mut().dialog else { panic!("boîte attendue") };
+    assert!(cues.len() == 2 && !opt.roles);
+    opt.strip_sdh = true;
+    *tc = "00:00:02:00".into();
+    h.press_key(Key::Enter);
+    h.step();
+    h.step();
+    let d = &h.state().doc;
+    assert!(h.state().dialog.is_none() && d.lines.len() == 1);
+    assert_eq!((d.lines[0].text.as_str(), d.lines[0].start()), ("Un été", 90075));
+    key(&mut h, Key::Z, CTRL);
+    assert!(h.state().doc.lines.is_empty());
+
+    // Sous-titres contenus dans une vidéo.
+    let ass = dir().join("dialogue.ass");
+    std::fs::write(&ass, "[Script Info]
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,Akira,0,0,0,,Salut, toi
+").unwrap();
+    let args = [&PICTURE[..], &["-i", ass.to_str().unwrap(), "-c:v", "ffv1", "-c:s", "ass"]].concat();
+    let Some(mkv) = generate("avec_st.mkv", &args) else { return };
+    h.state_mut().import_subtitles(Some(&mkv));
+    let Some(Dialog::Subtitles { cues, opt, .. }) = &h.state().dialog else { panic!("boîte attendue") };
+    assert!(opt.roles && cues[0].role.as_deref() == Some("Akira") && cues[0].text == "Salut, toi", "{cues:?}");
+}
+
+/// Remplacer phrase par phrase, puis partout, et annuler en une fois.
+#[test]
+fn find_and_replace() {
+    let mut h = harness(None);
+    for (f, t) in [(1000, "Bonjour Marie"), (1100, "Rien ici"), (1200, "Marie, marie !")] {
+        h.state_mut().goto(f);
+        text(&mut h, "2");
+        h.state_mut().doc.lines.last_mut().unwrap().text = t.into();
+        let n = t.chars().count();
+        h.state_mut().goto(f + 50);
+        text(&mut h, "3");
+        h.state_mut().doc.lines.last_mut().unwrap().signs[1].anchor = Some(n);
+    }
+    let before = h.state().doc.clone();
+    key(&mut h, Key::H, CTRL);
+    assert!(matches!(h.state().dialog, Some(crate::dialogs::Dialog::Find { replace: true })));
+    h.state_mut().query.text = "marie".into();
+    h.state_mut().replacement = "Zoé".into();
+    h.state_mut().goto(1010);
+    h.state_mut().replace_next();
+    assert_eq!(h.state().doc.lines[0].text, "Bonjour Zoé");
+    assert_eq!(h.state().transport.frame(), 1200, "passe à la phrase suivante qui correspond");
+    h.state_mut().replace_all();
+    assert_eq!(h.state().doc.lines[2].text, "Zoé, Zoé !");
+    assert!(h.state().status().starts_with("2 remplacements dans 1 phrase."));
+    h.state_mut().dialog = None;
+    key(&mut h, Key::Z, CTRL);
+    key(&mut h, Key::Z, CTRL);
+    assert_eq!(h.state().doc, before);
+    // Une recherche vide ne remplace jamais rien.
+    h.state_mut().query.text.clear();
+    h.state_mut().replace_all();
+    assert_eq!(h.state().doc, before);
+}
+
+/// L'écran comédien s'ouvre, suit le document, transmet le clavier et se ferme.
+#[test]
+fn actor_screen() {
+    let mut h = harness(None);
+    let zoe = h.state_mut().doc.add_role("Zoé").unwrap();
+    for (f, t) in [(1000, "Une première réplique"), (1060, "La suivante")] {
+        h.state_mut().goto(f);
+        text(&mut h, "2");
+        let l = h.state_mut().doc.lines.last_mut().unwrap();
+        l.text = t.into();
+        h.state_mut().goto(f + 50);
+        text(&mut h, "3");
+        let l = h.state_mut().doc.lines.last_mut().unwrap();
+        l.signs[1].anchor = Some(t.chars().count());
+    }
+    h.state_mut().doc.lines[0].role = Some(zoe.clone());
+    h.state_mut().doc.add_loop(990).unwrap();
+    h.state_mut().goto(1010);
+    let ctx = h.ctx.clone();
+    h.state_mut().run(Cmd::ActorScreen(None), &ctx);
+    h.state_mut().run(Cmd::ActorRole(Some(zoe)), &ctx);
+    for _ in 0..6 {
+        h.step();
+    }
+    assert!(h.state().actor.is_some());
+    shot(&mut h, "comedien");
+    h.state_mut().run(Cmd::ActorZoom(100.0), &ctx);
+    assert_eq!(h.state().settings.actor_zoom, 6.0);
+    h.press_key(Key::Space);
+    h.step();
+    h.step();
+    assert!(h.state().transport.playing(), "le clavier de la fenêtre pilote la lecture");
+    h.press_key(Key::Escape);
+    h.step();
+    h.step();
+    assert!(h.state().actor.is_none());
+    assert_eq!(h.state().doc.lines.len(), 2, "Échap n'a pas touché au document");
+    // Un écran qui n'existe plus : simple fenêtre, sans plantage.
+    h.state_mut().run(Cmd::ActorScreen(Some(99)), &ctx);
+    h.step();
+    assert!(h.state().actor.as_ref().is_some_and(|a| a.monitor.is_none()));
+    h.state_mut().run(Cmd::ActorOff, &ctx);
 }

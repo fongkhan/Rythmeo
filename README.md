@@ -32,7 +32,7 @@ powershell -ExecutionPolicy Bypass -File installer/build.ps1
 ```
 
 L'action GitHub `build.yml` (dépôts publics seulement) lance les tests avec le FFmpeg livré, construit le setup et l'essaie (`installer/test.ps1`).
-Pousser une étiquette `v0.3.0` (égale à la version de `Cargo.toml`) prépare une version en brouillon, à relire puis à publier.
+Pousser une étiquette `v0.4.0` (égale à la version de `Cargo.toml`) prépare une version en brouillon, à relire puis à publier.
 Les idées à venir sont dans [docs/pistes.md](docs/pistes.md).
 
 ## Associer les fichiers `.detx`
@@ -69,7 +69,7 @@ Les tests d'interface jouent des scénarios dans la vraie interface, sans fenêt
 
 Ajouts : 64 bits, plus de QuickTime ni de DirectX 9, historique complet (annuler/rétablir), un vrai export SRT,
 tous les formats lus par FFmpeg, écriture sûre des fichiers,
-glisser-déposer, thèmes clair et sombre.
+glisser-déposer, import de sous-titres, rechercher et remplacer, écran comédien en plein écran, thèmes clair et sombre.
 
 Absents :
 

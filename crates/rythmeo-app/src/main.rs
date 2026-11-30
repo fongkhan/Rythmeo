@@ -7,6 +7,7 @@ mod command;
 mod dialogs;
 mod files;
 mod icon;
+mod monitors;
 mod rythmo;
 mod settings;
 mod transport;

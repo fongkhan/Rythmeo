@@ -9,6 +9,7 @@ pub mod layout;
 pub mod model;
 pub mod reactions;
 pub mod search;
+pub mod subtitles;
 pub mod timecode;
 pub mod verify;
 

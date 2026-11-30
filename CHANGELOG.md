@@ -1,3 +1,9 @@
+Rythmeo 0.4.0
+
+- Import de sous-titres SRT, ASS, SSA et VTT, ou contenus dans une vidéo (Fichier > Importer > Sous-titres, ou glisser-déposer).
+- Écran comédien en plein écran sur un autre moniteur, avec rôle mis en avant (Affichage > Écran comédien).
+- Rechercher et remplacer (Ctrl + H), en gardant les signes accrochés à leurs lettres.
+
 Rythmeo 0.3.0
 
 - Lecture en boucle d'une phrase ou d'une boucle (K).

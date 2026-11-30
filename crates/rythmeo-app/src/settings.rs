@@ -23,6 +23,11 @@ pub struct Settings {
     /// Demander le rôle à chaque nouvelle phrase, comme l'original.
     pub ask_role: bool,
     pub waveform: bool,
+    /// Écran comédien : image au-dessus de la bande, et agrandissement de la bande.
+    pub actor_image: bool,
+    pub actor_zoom: f32,
+    /// Écran où ouvrir l'écran comédien au lancement.
+    pub actor_at_start: Option<usize>,
     /// Position et taille de l'écran de contrôle.
     pub control_rect: Option<[f32; 4]>,
 }
@@ -47,6 +52,9 @@ impl Default for Settings {
             shot_gap_ms: 200,
             ask_role: true,
             waveform: true,
+            actor_image: true,
+            actor_zoom: 1.6,
+            actor_at_start: None,
             control_rect: None,
         }
     }

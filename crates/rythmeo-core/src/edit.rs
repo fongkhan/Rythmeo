@@ -340,6 +340,32 @@ impl Document {
         }
     }
 
+    /// Remplace un passage. Les accroches avant ne bougent pas, celles d'après suivent,
+    /// celles du passage gardent leur place relative.
+    pub fn replace_text(&mut self, line: usize, range: std::ops::Range<usize>, new: &str) {
+        let new: String = new.chars().filter(|c| *c == '\n' || !c.is_control()).collect();
+        let l = &mut self.lines[line];
+        let (from, to) = (range.start.min(l.char_len()), range.end.min(l.char_len()));
+        if from >= to {
+            return;
+        }
+        let (old_n, new_n) = (to - from, new.chars().count());
+        let (a, b) = (byte_at(&l.text, from), byte_at(&l.text, to));
+        l.text.replace_range(a..b, &new);
+        let len = l.char_len();
+        for s in &mut l.signs {
+            let Some(x) = s.anchor else { continue };
+            let x = if x <= from {
+                x
+            } else if x >= to {
+                x + new_n - old_n
+            } else {
+                from + ((x - from) as f64 * new_n as f64 / old_n as f64).round() as usize
+            };
+            s.anchor = if !s.kind.is_bound() && (x == 0 || x >= len) { None } else { Some(x) };
+        }
+    }
+
     // ---- Phrases -----------------------------------------------------------
 
     fn slot_free(&self, l: &Line, track: u8) -> bool {

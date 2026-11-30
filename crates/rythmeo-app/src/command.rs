@@ -6,14 +6,14 @@ use eframe::egui::{Event, Key, Modifiers};
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cmd {
     New, Open, OpenBackup, OpenPath(std::path::PathBuf), Save, SaveAs, SaveCopy,
-    ImportDetection, ImportRoles, ExportScript, ExportSubtitles, OpenVideo, OpenAudio, Properties, Quit,
-    Undo, Redo, Cut, Copy, Paste, SelectAll, Find,
+    ImportDetection, ImportRoles, ImportSubtitles, ExportScript, ExportSubtitles, OpenVideo, OpenAudio, Properties, Quit,
+    Undo, Redo, Cut, Copy, Paste, SelectAll, Find, Replace,
     TrackStep(i8), Track(u8), Sign(SignKind), Loop, Shot, MoveSign(i64), Delete, DeleteSign, Attach(i64), Detach, DetachAll,
     ChangeKind(SignKind), ToggleEdit, Cancel, DeleteLine, MoveTrack(u8), Off, SetRole(Option<String>), Roles,
     DetectShots, Verify, Shift, Prefs,
     PlayPause, PlayLoop, Play(f64), Stop, Step(i64), Sign1(i8), Line(i8), RoleLine(i8), LoopStep(i8),
     Timestamp, Goto, Mark, DeleteMark, GotoFrame(i64),
-    ToggleText, ToggleGrid, ToggleWave, Fullscreen, Zoom(f32), Deinterlace, HighQuality, ControlScreen,
+    ToggleText, ToggleGrid, ToggleWave, Fullscreen, Zoom(f32), Deinterlace, HighQuality, ControlScreen, ActorScreen(Option<usize>), ActorOff, ActorAtStart, ActorImage, ActorRole(Option<String>), ActorZoom(f32),
     SwapAudio, Volume(f32), Mute, Shortcuts, About, FindNext, AudioTrack(usize), OptimizeVideo, ClearCache, Notes, Website, Updates,
     Reaction(char),
 }
@@ -41,6 +41,7 @@ pub fn shortcut(key: Key, m: Modifiers, edit: bool) -> Option<Cmd> {
         (Key::Y, true, false, false) | (Key::Z, true, true, false) => Redo,
         (Key::A, true, false, false) => SelectAll,
         (Key::F, true, false, false) => Find,
+        (Key::H, true, false, false) => Replace,
         (Key::D, true, true, false) => DetachAll,
         (Key::D, true, false, false) => Mark,
         (Key::U, true, false, false) => Off,
@@ -160,7 +161,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
     ("Phrase et texte", &[
         ("Ouvrir / éditer / fermer la phrase", "Entrée"), ("Réaction : maintenir pendant la lecture", "A E R T U I…"), ("Annuler la saisie", "Échap"), ("Supprimer la phrase", "Ctrl + Suppr"),
         ("Accrocher au signe précédent / suivant", "² / &"), ("Retour à la ligne", "Ctrl + Entrée"),
-        ("Rôles", "Ctrl + R"), ("Voix off", "Ctrl + U"), ("Rechercher / suivant", "Ctrl + F / F3"), ("Vérifier", "F4"),
+        ("Rôles", "Ctrl + R"), ("Voix off", "Ctrl + U"), ("Rechercher / suivant", "Ctrl + F / F3"), ("Remplacer", "Ctrl + H"), ("Vérifier", "F4"),
         ("Annuler / Rétablir", "Ctrl + Z / Ctrl + Y"),
     ]),
     ("Affichage et son", &[

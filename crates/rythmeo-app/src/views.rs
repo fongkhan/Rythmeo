@@ -31,6 +31,7 @@ impl App {
                 item(ui, o, "Enregistrer une copie sous…", "Ctrl+Alt+S", Cmd::SaveCopy);
                 ui.menu_button("Importer", |ui| {
                     item(ui, o, "Détection…", "", Cmd::ImportDetection);
+                    item(ui, o, "Sous-titres…", "", Cmd::ImportSubtitles);
                     item(ui, o, "Liste de rôles…", "", Cmd::ImportRoles);
                 });
                 ui.menu_button("Exporter", |ui| {
@@ -57,6 +58,7 @@ impl App {
                 item(ui, o, "Sélectionner tout", "Ctrl+A", Cmd::SelectAll);
                 item(ui, o, "Rechercher…", "Ctrl+F", Cmd::Find);
                 item(ui, o, "Rechercher le suivant", "F3", Cmd::FindNext);
+                item(ui, o, "Remplacer…", "Ctrl+H", Cmd::Replace);
                 ui.separator();
                 ui.menu_button("Piste", |ui| {
                     item(ui, o, "Piste suivante", "Ctrl+Bas", Cmd::TrackStep(1));
@@ -165,6 +167,7 @@ impl App {
                 item(ui, o, "Vider le cache vidéo…", "", Cmd::ClearCache);
                 ui.separator();
                 check(ui, o, self.control_screen, "Écran de contrôle", "", Cmd::ControlScreen);
+                ui.menu_button("Écran comédien", |ui| self.actor_menu(ui, o));
             });
             ui.menu_button("Audio", |ui| {
                 ui.set_min_width(240.0);
@@ -186,6 +189,33 @@ impl App {
                 item(ui, o, "Voir les nouvelles versions", "", Cmd::Updates);
                 item(ui, o, "Notes de version", "", Cmd::Notes);
                 item(ui, o, "À propos de Rythmeo", "", Cmd::About);
+            });
+        });
+    }
+
+    fn actor_menu(&self, ui: &mut Ui, o: &mut Vec<Cmd>) {
+        ui.set_min_width(240.0);
+        for (i, m) in crate::monitors::list().iter().enumerate() {
+            let on = self.actor.as_ref().is_some_and(|a| a.monitor == Some(*m));
+            let name = format!("Écran {} ({} × {}){}", i + 1, m.width, m.height, if m.primary { ", principal" } else { "" });
+            check(ui, o, on, &name, "", Cmd::ActorScreen(Some(i)));
+        }
+        check(ui, o, self.actor.as_ref().is_some_and(|a| a.monitor.is_none()), "Dans une fenêtre", "", Cmd::ActorScreen(None));
+        ui.add_enabled_ui(self.actor.is_some(), |ui| item(ui, o, "Fermer", "Échap", Cmd::ActorOff));
+        let start = self.settings.actor_at_start.is_some();
+        ui.add_enabled_ui(start || self.actor.as_ref().is_some_and(|a| a.monitor.is_some()), |ui| {
+            check(ui, o, start, "Ouvrir au lancement sur cet écran", "", Cmd::ActorAtStart);
+        });
+        ui.separator();
+        check(ui, o, self.settings.actor_image, "Afficher l'image", "", Cmd::ActorImage);
+        item(ui, o, "Agrandir la bande", "", Cmd::ActorZoom(1.2));
+        item(ui, o, "Réduire la bande", "", Cmd::ActorZoom(1.0 / 1.2));
+        ui.menu_button("Mettre un rôle en avant", |ui| {
+            check(ui, o, self.actor_role.is_none(), "Tous les rôles", "", Cmd::ActorRole(None));
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                for r in &self.doc.roles {
+                    check(ui, o, self.actor_role.as_deref() == Some(&r.id), &r.name, "", Cmd::ActorRole(Some(r.id.clone())));
+                }
             });
         });
     }
@@ -235,6 +265,7 @@ impl App {
                 let r = ui.max_rect();
                 self.video_view(ui, r, self.transport.pos, 1);
             });
+            self.forward_keys(ctx);
             let (outer, inner) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().inner_rect));
             if let (Some(o), Some(i)) = (outer, inner) {
                 self.settings.control_rect = Some([o.min.x, o.min.y, i.width(), i.height()]);
@@ -246,12 +277,88 @@ impl App {
         }
     }
 
+    /// Plein écran pour le comédien : la bande en grand, sans interface ni signes.
+    pub fn actor_window(&mut self, ctx: &egui::Context) {
+        let Some(actor) = &mut self.actor else {
+            self.textures[2] = None;
+            return;
+        };
+        actor.shown += 1;
+        let (shown, monitor) = (actor.shown, actor.monitor);
+        let mut vp = egui::ViewportBuilder::default().with_title("Rythmeo - Écran comédien");
+        if shown == 1 {
+            vp = match monitor {
+                Some(m) => {
+                    let k = ctx.pixels_per_point();
+                    vp.with_position([m.x as f32 / k + 40.0, m.y as f32 / k + 40.0]).with_inner_size([m.width as f32 / k * 0.6, m.height as f32 / k * 0.6])
+                }
+                None => vp.with_inner_size([1280.0, 720.0]),
+            };
+        }
+        let mut close = false;
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("actor"), vp, |ctx, class| {
+            // Le plein écran s'applique à l'écran où se trouve la fenêtre : on attend qu'elle y soit.
+            if shown == 4 && monitor.is_some() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.viewport().close_requested()) {
+                close = true;
+            } else {
+                self.forward_keys(ctx);
+            }
+            let frame = egui::Frame::NONE.fill(Color32::BLACK);
+            if class == egui::ViewportClass::Embedded {
+                egui::Window::new("Écran comédien").frame(frame).fixed_size([900.0, 500.0]).show(ctx, |ui| {
+                    close |= self.actor_view(ui);
+                });
+            } else {
+                egui::CentralPanel::default().frame(frame).show(ctx, |ui| close |= self.actor_view(ui));
+            }
+        });
+        if close {
+            self.actor = None;
+        }
+    }
+
+    /// Contenu de l'écran comédien. Vrai si un double-clic demande d'en sortir.
+    fn actor_view(&mut self, ui: &mut Ui) -> bool {
+        let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click());
+        let image = self.settings.actor_image && self.video.is_some();
+        let band_h = rect.height() * if image { 0.36 } else { 0.6 };
+        let band_top = if image { rect.bottom() - band_h } else { rect.center().y - band_h / 2.0 };
+        if image {
+            let r = Rect::from_min_max(rect.min, Pos2::new(rect.right(), band_top));
+            self.video_view(ui, r, self.transport.pos, 2);
+        }
+        // Mêmes proportions que la bande principale (290 points de haut), quelle que soit la taille de l'écran.
+        let band = Rect::from_min_size(Pos2::new(rect.left(), band_top), Vec2::new(rect.width(), band_h));
+        let v = rythmo::View {
+            doc: &self.doc, pos: self.transport.pos, zoom: self.settings.zoom * self.settings.actor_zoom * band_h / 290.0, track: u8::MAX,
+            show_text: true, show_grid: false, dark: true, caret: None, interactive: false, wave: None,
+            focus: self.actor_role.as_deref(),
+        };
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(band), |ui| rythmo::show(ui, band.size(), &v));
+        let frame = self.transport.frame();
+        let mut info = self.doc.rate.format(frame);
+        if let Some(l) = self.doc.loop_at(frame) {
+            info = format!("Boucle {}    {info}", l.number);
+        }
+        let size = (rect.height() * 0.022).clamp(12.0, 34.0);
+        let at = rect.right_top() + Vec2::new(-size, size * 0.6);
+        // Lisible sur une image claire comme sur le noir.
+        for (d, c) in [(1.5, Color32::BLACK), (0.0, Color32::from_gray(190))] {
+            ui.painter().text(at + Vec2::splat(d), Align2::RIGHT_TOP, &info, FontId::monospace(size), c);
+        }
+        resp.double_clicked()
+    }
+
     fn rythmo(&mut self, ui: &mut Ui, size: Vec2, pos: f64, interactive: bool, cmds: &mut Vec<Cmd>) {
         let caret = self.editing.as_ref().map(|e| rythmo::Caret { line: e.line, at: e.caret, sel: e.sel });
         let v = rythmo::View {
             doc: &self.doc, pos, zoom: self.settings.zoom, track: self.track, show_text: self.show_text,
             show_grid: self.show_grid, dark: self.settings.dark, caret, interactive,
             wave: self.wave.as_ref().zip(self.audio_source().map(|s| s.2)),
+            focus: None,
         };
         let (acts, resp) = rythmo::show(ui, size, &v);
         for a in acts {

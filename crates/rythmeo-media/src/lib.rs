@@ -5,6 +5,7 @@ pub mod bwf;
 pub mod probe;
 pub mod shots;
 pub mod source;
+pub mod subs;
 pub mod video;
 pub mod wave;
 

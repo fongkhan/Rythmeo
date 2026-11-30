@@ -13,7 +13,6 @@ Classées par intérêt pour le travail de doublage, avec une idée de l'effort 
 | Piste | Intérêt | Effort |
 |---|---|---|
 | Raccourcis clavier modifiables | Habitudes d'autres logiciels, claviers sans pavé numérique | M |
-| Import SRT / ASS | Partir de sous-titres existants, une phrase par réplique | M |
 | Découpage automatique des silences | Proposer des débuts et fins de phrase à partir de la forme d'onde | M |
 | Transcription locale (Whisper) | Première version du texte original, sans envoyer le son en ligne | L |
 | Pré-placement des labiales depuis le texte | Proposer les m, b, p et f, v à confirmer | L |
@@ -23,7 +22,6 @@ Classées par intérêt pour le travail de doublage, avec une idée de l'effort 
 | Piste | Intérêt | Effort |
 |---|---|---|
 | Deux textes par phrase (VO et VF) | Adapter en gardant la VO sous les yeux ; format à étendre sans gêner DetX | L |
-| Rechercher et remplacer | Corriger un nom sur tout un épisode | S |
 | Vérifications supplémentaires | Débit trop rapide, chevauchements, phrases hors boucle, rôles inutilisés | S |
 | Correcteur orthographique | Relecture | M |
 | Statistiques par rôle | Lignage, durée et boucles à l'écran | S |
@@ -32,7 +30,6 @@ Classées par intérêt pour le travail de doublage, avec une idée de l'effort 
 
 | Piste | Intérêt | Effort |
 |---|---|---|
-| Plein écran « comédien » sur un second moniteur | Bande seule, grande, sans interface | S |
 | Enregistrement du micro par boucle | Faire une maquette | L |
 | Synchronisation externe (MTC ou LTC) | Suivre Pro Tools ou Reaper en studio | L |
 | Export vidéo avec la bande incrustée | Envoyer une maquette à un client | M |
@@ -43,9 +40,20 @@ Classées par intérêt pour le travail de doublage, avec une idée de l'effort 
 | Piste | Intérêt | Effort |
 |---|---|---|
 | Signature du setup | Plus d'avertissement SmartScreen | S, payant |
-| Versions macOS et Linux | Le cœur et l'interface s'y prêtent ; emballage et tests à faire | M |
 | Interface en anglais | Toucher d'autres studios | M |
 | Mise à jour proposée dans l'application | Après accord de l'utilisateur seulement | S |
 | Accessibilité | Lecteur d'écran sur la bande et la liste des phrases | M |
 | Décodage matériel | Copies de travail et 4K plus rapides | M |
 | Compensation de la latence de la carte son | Calage au plus juste avec une carte lente ou Bluetooth | S |
+
+## Autres plateformes
+
+| Plateforme | Ce qui convient | Ce qui bloque | Effort |
+|---|---|---|---|
+| macOS | Interface, son et boîtes de fichiers prévus par les bibliothèques ; parties Windows isolées | FFmpeg à fournir, paquet `.app`, raccourcis sans pavé numérique, signature et notarisation Apple (99 $/an) | M |
+| Linux | Idem | FFmpeg de la distribution, paquet AppImage ou Flatpak | M |
+| Android | Interface annoncée par eframe, cœur réutilisable | Boîtes de fichiers absentes (rfd), FFmpeg lancé comme programme séparé, aucune commande tactile | L |
+| iOS, iPadOS | Cœur réutilisable | Interface non prévue par eframe, lancer un programme séparé est interdit, GPL et App Store difficiles à concilier | L |
+
+Pour un comédien sur tablette, une page web servie par Rythmeo sur le réseau local (bande et image, en lecture seule)
+couvrirait Android et iPad sans application ni magasin.

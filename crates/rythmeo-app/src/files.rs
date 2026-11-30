@@ -4,9 +4,9 @@ use crate::app::App;
 use crate::command::Cmd;
 use crate::dialogs::Dialog;
 use crate::settings::{autosave_dir, proxy_dir};
-use rythmeo_core::{detx, det, export, Document};
+use rythmeo_core::{detx, det, export, subtitles, Document};
 use rythmeo_media::probe::{self, MediaInfo};
-use rythmeo_media::source;
+use rythmeo_media::{source, subs};
 use rythmeo_media::video::VideoPlayer;
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use std::path::{Path, PathBuf};
@@ -22,6 +22,8 @@ const AUDIO: &[&str] = &[
     "wav", "bwf", "w64", "rf64", "aif", "aiff", "aifc", "caf", "mp3", "mp2", "mpa", "m4a", "m4b", "aac", "ac3", "eac3", "ec3", "dts",
     "thd", "flac", "alac", "ogg", "oga", "opus", "spx", "wma", "mka", "wv", "ape", "tta", "tak", "au", "snd", "amr", "ra", "voc", "dsf", "dff", "mpc",
 ];
+
+const SUBTITLES: &[&str] = &["srt", "ass", "ssa", "vtt", "sub", "ttml", "dfxp", "smi", "sbv", "lrc", "stl"];
 
 pub const VERSION: &str = concat!("rythmeo-", env!("CARGO_PKG_VERSION"));
 
@@ -88,6 +90,7 @@ impl App {
         self.dirty = false;
         self.video = None;
         self.opening_media = None;
+        self.actor_role = None;
         self.vi = false;
         self.refresh_audio();
         self.track = self.doc.header.last_track;
@@ -393,6 +396,32 @@ impl App {
         }
     }
 
+    /// Lit des sous-titres et ouvre la boîte d'import. Sans chemin, demande le fichier.
+    pub fn import_subtitles(&mut self, path: Option<&Path>) {
+        let path = match path {
+            Some(p) => p.to_path_buf(),
+            None => {
+                let d = FileDialog::new()
+                    .add_filter("Sous-titres ou vidéo", &[SUBTITLES, VIDEO].concat())
+                    .add_filter("Sous-titres", SUBTITLES)
+                    .add_filter("Tous les fichiers", &["*"]);
+                let Some(p) = d.pick_file() else { return };
+                p
+            }
+        };
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let bytes = if subs::PLAIN.contains(&ext.as_str()) {
+            std::fs::read(&path).map_err(|e| format!("Impossible d'ouvrir « {} » : {e}", path.display()))
+        } else {
+            subs::extract(&path)
+        };
+        match bytes.map(|b| subtitles::parse(&detx::decode(&b))) {
+            Err(e) => warn(&e),
+            Ok(cues) if cues.is_empty() => warn("Aucun sous-titre lisible dans ce fichier."),
+            Ok(cues) => self.open_dialog_window(Dialog::subtitles(&path, cues)),
+        }
+    }
+
     pub fn export_script(&mut self, opt: &export::ScriptOptions) {
         let suffix = match (opt.script != export::ScriptKind::None, opt.crosstab) {
             (true, true) => "CROISILLE ET SCRIPT",
@@ -434,6 +463,7 @@ impl App {
     pub fn dropped(&mut self, path: &Path) {
         let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         match ext.as_str() {
+            e if SUBTITLES.contains(&e) => self.import_subtitles(Some(path)),
             "detx" | "det" | "bak" => {
                 if self.confirm_discard() {
                     self.open_path(path);

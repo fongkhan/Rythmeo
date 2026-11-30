@@ -27,6 +27,8 @@ pub struct View<'a> {
     pub interactive: bool,
     /// Forme d'onde et décalage du son, en secondes.
     pub wave: Option<(&'a Wave, f64)>,
+    /// Rôle mis en avant : les autres sont estompés.
+    pub focus: Option<&'a str>,
 }
 
 pub enum Action {
@@ -43,7 +45,7 @@ pub enum Action {
 }
 
 fn font(track_h: f32) -> FontId {
-    FontId::proportional((track_h * 0.46).clamp(11.0, 72.0))
+    FontId::proportional((track_h * 0.46).clamp(11.0, 160.0))
 }
 
 struct Geometry {
@@ -238,7 +240,8 @@ pub fn role_color(c: [u8; 3], dark: bool) -> Color32 {
 fn paint_line(p: &egui::Painter, g: &Geometry, v: &View, idx: usize, l: &Line, ink: Color32) {
     let r = g.track_rect(l.track);
     let role = v.doc.role_of(l);
-    let color = role.map_or(ink, |r| role_color(r.color, v.dark));
+    let dim = v.focus.is_some() && l.role.as_deref() != v.focus;
+    let color = role.map_or(ink, |r| role_color(r.color, v.dark)).gamma_multiply(if dim { 0.3 } else { 1.0 });
     let editing = v.caret.as_ref().is_some_and(|c| c.line == idx);
     let x0 = g.x(l.start() as f64);
     let x1 = g.x(l.last_frame().max(l.start() + 1) as f64);
@@ -248,7 +251,7 @@ fn paint_line(p: &egui::Painter, g: &Geometry, v: &View, idx: usize, l: &Line, i
 
     let name = role.map_or("—", |r| &r.name);
     let label = format!("{}{}", name, if l.off { " (off)" } else { "" });
-    p.text(Pos2::new(x0 + 2.0, r.top() + 1.0), Align2::LEFT_TOP, label, FontId::proportional((r.height() * 0.17).clamp(9.0, 14.0)), color);
+    p.text(Pos2::new(x0 + 2.0, r.top() + 1.0), Align2::LEFT_TOP, label, FontId::proportional((r.height() * 0.17).clamp(9.0, 28.0)), color);
 
     let base_y = band.center().y;
     if v.show_text {

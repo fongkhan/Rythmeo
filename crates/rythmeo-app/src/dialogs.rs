@@ -6,6 +6,7 @@ use crate::files;
 use crate::settings::Settings;
 use base64::Engine;
 use rythmeo_core::export::{RoleList, ScriptKind, ScriptOptions};
+use rythmeo_core::subtitles::{self, Cue};
 use rythmeo_core::{verify::Problem, Bookmark, Document, Gender, Header, Role, PALETTE};
 use rythmeo_media::{probe, shots, source};
 use std::path::PathBuf;
@@ -26,11 +27,12 @@ pub enum Dialog {
     Timestamp(String),
     Mark(String),
     Bookmarks,
-    Find,
+    Find { replace: bool },
     Roles { sel: Option<String>, then: RoleThen },
     EditRole { role: Box<Role>, new: bool, then: RoleThen, error: String },
     Photo { role: Box<Role>, new: bool, then: RoleThen, from: Option<egui::Pos2>, to: Option<egui::Pos2> },
     ImportRoles { roles: Vec<(bool, Role)> },
+    Subtitles { name: String, cues: Vec<Cue>, tc: String, earlier: bool, opt: subtitles::Options },
     Properties { tab: usize, header: Box<Header>, first_loop: i32 },
     Export { opt: ScriptOptions },
     Shots { done: i64, count: usize, found: Vec<i64>, message: String },
@@ -48,6 +50,15 @@ impl Dialog {
     pub fn export() -> Self {
         Dialog::Export {
             opt: ScriptOptions { front_page: true, crosstab: true, roles: RoleList::Loops, script: ScriptKind::Classic, tc_out: false, role: None },
+        }
+    }
+    pub fn subtitles(path: &std::path::Path, cues: Vec<Cue>) -> Self {
+        Dialog::Subtitles {
+            name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            opt: subtitles::Options { offset: 0, roles: cues.iter().any(|c| c.role.is_some()), strip_sdh: false },
+            cues,
+            tc: "00:00:00:00".into(),
+            earlier: false,
         }
     }
     pub fn properties(d: &Document) -> Self {
@@ -76,11 +87,13 @@ impl Dialog {
             Dialog::Timestamp(_) => "Changer le timestamp",
             Dialog::Mark(_) => "Marquer cette position",
             Dialog::Bookmarks => "Positions",
-            Dialog::Find => "Rechercher",
+            Dialog::Find { replace: false } => "Rechercher",
+            Dialog::Find { replace: true } => "Rechercher et remplacer",
             Dialog::Roles { .. } => "Rôles",
             Dialog::EditRole { .. } => "Édition d'un rôle",
             Dialog::Photo { .. } => "Prendre une photo",
             Dialog::ImportRoles { .. } => "Importer les rôles",
+            Dialog::Subtitles { .. } => "Importer des sous-titres",
             Dialog::Properties { .. } => "Propriétés",
             Dialog::Export { .. } => "Formatage du document",
             Dialog::Shots { .. } => "Détection de plans automatique",
@@ -173,7 +186,7 @@ impl App {
     pub fn show_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.dialog.take() else { return };
         // Les dialogues qui laissent voir la bande se placent en haut, les autres au centre.
-        let side = matches!(d, Dialog::Find | Dialog::Verify(_) | Dialog::Shift { .. });
+        let side = matches!(d, Dialog::Find { .. } | Dialog::Verify(_) | Dialog::Shift { .. });
         let anchor = if side { (egui::Align2::CENTER_TOP, [0.0, 40.0]) } else { (egui::Align2::CENTER_CENTER, [0.0, 0.0]) };
         if !side {
             // Bloque les clics derrière la boîte.
@@ -258,9 +271,9 @@ impl App {
                 });
                 None
             }
-            Dialog::Find => {
+            Dialog::Find { replace } => {
                 self.find_next();
-                Some(Dialog::Find)
+                Some(Dialog::Find { replace })
             }
             Dialog::Roles { sel, then } => {
                 if sel.is_none() && then.required {
@@ -323,6 +336,24 @@ impl App {
                 let v: Vec<Role> = roles.into_iter().filter(|r| r.0).map(|r| r.1).collect();
                 if let Some(n) = self.edit(|d| Ok(d.import_roles(&v))) {
                     self.say(format!("{n} rôles importés."));
+                }
+                None
+            }
+            Dialog::Subtitles { name, cues, tc, earlier, mut opt } => {
+                let Some(n) = self.doc.rate.parse(&tc) else {
+                    self.say("Décalage incorrect.");
+                    return Some(Dialog::Subtitles { name, cues, tc, earlier, opt });
+                };
+                opt.offset = if earlier { -n } else { n };
+                if let Some(r) = self.edit(|d| Ok(d.import_subtitles(&cues, opt))) {
+                    let mut m = format!("{} phrases ajoutées", r.added);
+                    if r.roles > 0 {
+                        m += &format!(", {} rôles créés", r.roles);
+                    }
+                    if r.skipped > 0 {
+                        m += &format!(", {} ignorées faute de piste libre", r.skipped);
+                    }
+                    self.say(m + ".");
                 }
                 None
             }
@@ -448,18 +479,44 @@ impl App {
                 }
                 close_button(ui)
             }
-            Dialog::Find => {
+            Dialog::Find { replace } => {
                 ui.horizontal(|ui| {
                     ui.label("Rechercher :");
                     focused(ui, &mut self.query.text, 240.0);
                 });
+                if *replace {
+                    ui.horizontal(|ui| {
+                        ui.label("Remplacer par :");
+                        ui.add(egui::TextEdit::singleline(&mut self.replacement).desired_width(222.0));
+                    });
+                }
                 ui.horizontal(|ui| {
                     ui.label("Pour :");
                     role_combo(ui, "find_role", &self.doc, &mut self.query.role);
                 });
                 ui.checkbox(&mut self.query.case, "Respecter la casse");
                 ui.checkbox(&mut self.query.whole_word, "Mot entier");
-                buttons(ui, "Suivant", true)
+                if !*replace {
+                    return buttons(ui, "Suivant", true);
+                }
+                ui.add_space(8.0);
+                ui.separator();
+                let mut answer = Answer::None;
+                ui.horizontal(|ui| {
+                    if ui.button("Suivant").clicked() || fresh_enter(ui) {
+                        answer = Answer::Ok;
+                    }
+                    if ui.button("Remplacer").on_hover_text("Dans la phrase courante, puis passe à la suivante").clicked() {
+                        self.replace_next();
+                    }
+                    if ui.button("Tout remplacer").clicked() {
+                        self.replace_all();
+                    }
+                    if ui.button("Fermer").clicked() {
+                        answer = Answer::Cancel;
+                    }
+                });
+                answer
             }
             Dialog::Roles { sel, then } => {
                 // Flèches et initiale pour choisir sans souris.
@@ -618,6 +675,43 @@ impl App {
                         ui.add_enabled_ui(!exists, |ui| ui.checkbox(on, if exists { format!("{} (existe déjà)", r.name) } else { r.name.clone() }));
                     }
                 });
+                buttons(ui, "Importer", true)
+            }
+            Dialog::Subtitles { name, cues, tc, earlier, opt } => {
+                ui.set_min_width(440.0);
+                ui.strong(name.as_str());
+                let roles: std::collections::BTreeSet<&str> = cues.iter().filter_map(|c| c.role.as_deref()).collect();
+                ui.label(match roles.len() {
+                    0 => format!("{} sous-titres, sans nom de personnage.", cues.len()),
+                    n => format!("{} sous-titres, {n} personnages.", cues.len()),
+                });
+                ui.add_space(6.0);
+                // Le minutage des sous-titres part du début de la vidéo.
+                let base = self.doc.header.timestamp + match (self.doc.rate.parse(tc).unwrap_or(0), *earlier) {
+                    (n, true) => -n,
+                    (n, false) => n,
+                };
+                egui::Grid::new("apercu").num_columns(2).striped(true).show(ui, |ui| {
+                    for c in cues.iter().take(4) {
+                        let f = base + (c.start * self.doc.rate.real_fps()).round() as i64;
+                        ui.monospace(if f < 0 { "avant 00:00:00:00".to_string() } else { self.doc.rate.format(f) });
+                        let who = c.role.as_deref().map(|r| format!("{r} : ")).unwrap_or_default();
+                        ui.add(egui::Label::new(format!("{who}{}", c.text)).truncate());
+                        ui.end_row();
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Décaler de");
+                    ui.add(egui::TextEdit::singleline(tc).desired_width(100.0));
+                    ui.radio_value(earlier, false, "plus tard");
+                    ui.radio_value(earlier, true, "plus tôt");
+                });
+                ui.add_enabled(!roles.is_empty(), egui::Checkbox::new(&mut opt.roles, "Créer les rôles et les attribuer"));
+                ui.checkbox(&mut opt.strip_sdh, "Retirer les indications [musique], (rires), ♪");
+                if !self.doc.lines.is_empty() {
+                    ui.weak("Les phrases existantes sont gardées ; une réplique qui en chevauche une va sur une piste libre.");
+                }
                 buttons(ui, "Importer", true)
             }
             Dialog::Properties { tab, header: h, first_loop } => {

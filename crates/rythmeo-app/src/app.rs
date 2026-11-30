@@ -9,6 +9,7 @@ use rythmeo_core::{edit::History, search::Query, Document, Line, SignKind, TRACK
 use rythmeo_media::{audio::AudioOut, shots, source, video::VideoPlayer, wave::Wave};
 use eframe::egui::{self, Event, Key, ViewportCommand};
 use std::collections::HashSet;
+use crate::monitors::{self, Monitor};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,14 @@ pub struct Hold {
     key: Key,
     /// Piste et début de la réaction ; `None` pour une vitesse.
     line: Option<(u8, i64)>,
+}
+
+/// Écran comédien ouvert.
+pub struct Actor {
+    /// Écran visé ; `None` pour une simple fenêtre.
+    pub monitor: Option<Monitor>,
+    /// Images affichées depuis l'ouverture : le plein écran attend que la fenêtre soit en place.
+    pub shown: u32,
 }
 
 pub struct App {
@@ -45,11 +54,15 @@ pub struct App {
     pub editing: Option<Editing>,
     pub dialog: Option<Dialog>,
     pub query: Query,
+    pub replacement: String,
     pub show_text: bool,
     pub show_grid: bool,
     pub fullscreen: bool,
     pub deinterlace: bool,
     pub control_screen: bool,
+    pub actor: Option<Actor>,
+    /// Rôle mis en avant pour le comédien.
+    pub actor_role: Option<String>,
     pub shot_job: Option<shots::Job>,
     /// Copie de travail en préparation.
     pub proxy_job: Option<source::Job>,
@@ -59,7 +72,7 @@ pub struct App {
     pub wave: Option<Wave>,
     /// Passage lu en boucle (images).
     pub repeat: Option<(i64, i64)>,
-    pub textures: [Option<(i64, egui::TextureHandle)>; 2],
+    pub textures: [Option<(i64, egui::TextureHandle)>; 3],
     pub last_autosave: Instant,
     clip: Option<Line>,
     pub drag: Option<(usize, usize, Document)>,
@@ -75,6 +88,8 @@ pub struct App {
     pending: Option<(u8, PathBuf)>,
     /// Résultat de la recherche de FFmpeg, faite en arrière-plan.
     ffmpeg: Option<std::sync::mpsc::Receiver<bool>>,
+    /// Diagnostic : images affichées depuis l'instant noté (`RYTHMEO_FPS`).
+    fps_count: Option<(Instant, u32, u32)>,
     quitting: bool,
     title: String,
 }
@@ -99,18 +114,22 @@ impl App {
             editing: None,
             dialog: None,
             query: Query::default(),
+            replacement: String::new(),
             show_text: true,
             show_grid: true,
             fullscreen: false,
             deinterlace: false,
             control_screen: settings.control_screen_at_start,
+            // Écran débranché : rien ne s'ouvre, plutôt que de couvrir l'écran principal.
+            actor: settings.actor_at_start.and_then(|n| monitors::list().get(n).copied()).map(|m| Actor { monitor: Some(m), shown: 0 }),
+            actor_role: None,
             shot_job: None,
             proxy_job: None,
             audio_track: 0,
             opening_media: None,
             wave: None,
             repeat: None,
-            textures: [None, None],
+            textures: [None, None, None],
             last_autosave: Instant::now(),
             clip: None,
             drag: None,
@@ -123,6 +142,7 @@ impl App {
             last_role: None,
             pending: file.map(|f| (0, f)),
             ffmpeg: None,
+            fps_count: std::env::var_os("RYTHMEO_FPS").map(|_| (Instant::now(), 0, 0)),
             quitting: false,
             title: String::new(),
             settings,
@@ -270,6 +290,18 @@ impl App {
     pub fn goto(&mut self, frame: i64) {
         self.stop();
         self.transport.seek(frame as f64);
+    }
+
+    /// Touches tapées dans une fenêtre secondaire, que `raw_input_hook` ne voit pas.
+    pub fn forward_keys(&mut self, ctx: &egui::Context) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let keys: Vec<Event> = ctx.input(|i| i.events.iter().filter(|e| command::is_keyboard(e)).cloned().collect());
+        if !keys.is_empty() {
+            self.keys.extend(keys);
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
     }
 
     /// Image de la vidéo correspondant à une position du document.
@@ -523,6 +555,7 @@ impl App {
             SaveAs => self.save(true),
             SaveCopy => self.save_copy(),
             ImportDetection => self.import_detection(),
+            ImportSubtitles => self.import_subtitles(None),
             ImportRoles => self.dialog = Dialog::import_roles(),
             ExportScript => self.open_dialog_window(Dialog::export()),
             ExportSubtitles => {
@@ -581,7 +614,8 @@ impl App {
                     e.caret = self.doc.lines[e.line].char_len();
                 }
             }
-            Find => self.open_dialog_window(Dialog::Find),
+            Find => self.open_dialog_window(Dialog::Find { replace: false }),
+            Replace => self.open_dialog_window(Dialog::Find { replace: true }),
 
             TrackStep(n) => {
                 self.leave_edit();
@@ -870,6 +904,27 @@ impl App {
                 self.reload_video();
             }
             ControlScreen => self.control_screen = !self.control_screen,
+            ActorScreen(n) => {
+                let monitor = n.and_then(|n| monitors::list().get(n).copied());
+                self.actor = Some(Actor { monitor, shown: 0 });
+                self.say("Écran comédien : Échap ou double-clic dans la fenêtre pour en sortir.");
+            }
+            ActorOff => self.actor = None,
+            ActorAtStart => {
+                // Retient l'écran où il se trouve maintenant.
+                let here = self.actor.as_ref().and_then(|a| monitors::list().iter().position(|m| a.monitor == Some(*m)));
+                self.settings.actor_at_start = if self.settings.actor_at_start.is_some() { None } else { here };
+                self.settings.save();
+            }
+            ActorImage => {
+                self.settings.actor_image = !self.settings.actor_image;
+                self.settings.save();
+            }
+            ActorZoom(k) => {
+                self.settings.actor_zoom = (self.settings.actor_zoom * k).clamp(0.5, 6.0);
+                self.settings.save();
+            }
+            ActorRole(r) => self.actor_role = r,
             AudioTrack(n) => {
                 self.audio_track = n;
                 self.vi = false;
@@ -949,6 +1004,32 @@ impl App {
     fn apply_volume(&self) {
         if let Some(a) = &self.audio {
             a.set_volume(if self.muted { 0.0 } else { self.settings.volume });
+        }
+    }
+
+    /// Remplace dans la phrase courante si elle correspond, puis passe à la suivante.
+    pub fn replace_next(&mut self) {
+        if self.query.text.is_empty() {
+            return self.say("Indiquez le texte à rechercher.");
+        }
+        let (q, with) = (self.query.clone(), self.replacement.clone());
+        if let Some(i) = self.doc.line_at(self.track, self.transport.frame()) {
+            self.edit(|d| Ok(d.replace_in_line(i, &q, &with)));
+        }
+        self.find_next();
+    }
+
+    pub fn replace_all(&mut self) {
+        if self.query.text.is_empty() {
+            return self.say("Indiquez le texte à rechercher.");
+        }
+        let (q, with) = (self.query.clone(), self.replacement.clone());
+        if let Some((n, lines)) = self.edit(|d| Ok(d.replace_all(&q, &with))) {
+            self.say(match n {
+                0 => "Aucune occurrence trouvée.".to_string(),
+                1 => "1 remplacement.".to_string(),
+                _ => format!("{n} remplacements dans {lines} phrase{}.", if lines > 1 { "s" } else { "" }),
+            });
         }
     }
 
@@ -1116,7 +1197,14 @@ impl eframe::App for App {
         self.handle_keys(ctx);
         self.autosave();
 
-        let title = format!("{}{} - Rythmeo", if self.dirty { "*" } else { "" }, self.stem());
+        if let Some((t, n, last)) = &mut self.fps_count {
+            *n += 1;
+            if t.elapsed() >= Duration::from_secs(1) {
+                (*t, *last, *n) = (Instant::now(), *n, 0);
+            }
+        }
+        let fps = self.fps_count.map(|f| format!(" [{} i/s]", f.2)).unwrap_or_default();
+        let title = format!("{}{} - Rythmeo{fps}", if self.dirty { "*" } else { "" }, self.stem());
         if title != self.title {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.title = title;
@@ -1124,6 +1212,7 @@ impl eframe::App for App {
 
         self.main_window(ctx);
         self.control_window(ctx);
+        self.actor_window(ctx);
         self.show_dialog(ctx);
 
         if self.transport.playing() || self.drag.is_some() {
