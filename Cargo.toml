@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["crates/rythmeo-core", "crates/rythmeo-media", "crates/rythmeo-app"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/fongkhan/Rythmeo"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"

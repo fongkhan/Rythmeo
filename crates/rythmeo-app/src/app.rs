@@ -1,0 +1,1082 @@
+//! État de l'application, exécution des commandes, boucle principale.
+
+use crate::command::{self, Cmd};
+use crate::dialogs::{Dialog, RoleThen};
+use crate::settings::Settings;
+use crate::transport::Transport;
+use crate::{files, rythmo};
+use rythmeo_core::{edit::History, search::Query, Document, Line, SignKind, TRACKS};
+use rythmeo_media::{audio::AudioOut, shots, source, video::VideoPlayer};
+use eframe::egui::{self, Event, Key, ViewportCommand};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+/// Saisie de texte en cours sur une phrase.
+pub struct Editing {
+    pub line: usize,
+    pub caret: usize,
+    pub sel: usize,
+    before: Document,
+}
+
+/// Touche maintenue : réaction en cours d'enregistrement ou vitesse temporaire.
+pub struct Hold {
+    key: Key,
+    /// Piste et début de la réaction ; `None` pour une vitesse.
+    line: Option<(u8, i64)>,
+}
+
+pub struct App {
+    pub doc: Document,
+    pub history: History,
+    pub path: Option<PathBuf>,
+    pub dirty: bool,
+    pub settings: Settings,
+    pub video: Option<VideoPlayer>,
+    pub audio: Option<AudioOut>,
+    pub audio_file: Option<PathBuf>,
+    pub audio_ref: Option<f64>,
+    /// Vrai : on écoute le fichier audio associé (VI) ; faux : le son de la vidéo (VO).
+    pub vi: bool,
+    pub muted: bool,
+    pub transport: Transport,
+    pub track: u8,
+    pub editing: Option<Editing>,
+    pub dialog: Option<Dialog>,
+    pub query: Query,
+    pub show_text: bool,
+    pub show_grid: bool,
+    pub fullscreen: bool,
+    pub deinterlace: bool,
+    pub control_screen: bool,
+    pub shot_job: Option<shots::Job>,
+    /// Copie de travail en préparation.
+    pub proxy_job: Option<source::Job>,
+    pub audio_track: usize,
+    pub textures: [Option<(i64, egui::TextureHandle)>; 2],
+    pub last_autosave: Instant,
+    clip: Option<Line>,
+    pub drag: Option<(usize, usize, Document)>,
+    status: (String, Instant),
+    pub(crate) keys: Vec<Event>,
+    key_repeat: bool,
+    last_key: Option<Key>,
+    /// Touches enfoncées : egui ne calcule la répétition qu'après notre interception.
+    down: HashSet<Key>,
+    hold: Option<Hold>,
+    pub last_role: Option<String>,
+    /// Fichier à ouvrir une fois la fenêtre visible.
+    pending: Option<(u8, PathBuf)>,
+    /// Résultat de la recherche de FFmpeg, faite en arrière-plan.
+    ffmpeg: Option<std::sync::mpsc::Receiver<bool>>,
+    quitting: bool,
+    title: String,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext, file: Option<PathBuf>) -> Self {
+        let settings = Settings::load();
+        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        let mut app = App {
+            doc: Document::new(),
+            history: History::default(),
+            path: None,
+            dirty: false,
+            video: None,
+            audio: None,
+            audio_file: None,
+            audio_ref: None,
+            vi: false,
+            muted: false,
+            transport: Transport::new(),
+            track: 0,
+            editing: None,
+            dialog: None,
+            query: Query::default(),
+            show_text: true,
+            show_grid: true,
+            fullscreen: false,
+            deinterlace: false,
+            control_screen: settings.control_screen_at_start,
+            shot_job: None,
+            proxy_job: None,
+            audio_track: 0,
+            textures: [None, None],
+            last_autosave: Instant::now(),
+            clip: None,
+            drag: None,
+            status: (String::new(), Instant::now()),
+            keys: Vec::new(),
+            key_repeat: false,
+            last_key: None,
+            down: HashSet::new(),
+            hold: None,
+            last_role: None,
+            pending: file.map(|f| (0, f)),
+            ffmpeg: None,
+            quitting: false,
+            title: String::new(),
+            settings,
+        };
+        match AudioOut::new() {
+            Ok(a) => app.audio = Some(a),
+            Err(e) => app.say(format!("Son indisponible : {e}")),
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = cc.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(rythmeo_media::available());
+            ctx.request_repaint();
+        });
+        app.ffmpeg = Some(rx);
+        source::clean_cache(&crate::settings::proxy_dir(), Duration::from_secs(60 * 24 * 3600));
+        app
+    }
+
+    pub fn opening(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn say(&mut self, s: impl Into<String>) {
+        self.status = (s.into(), Instant::now());
+    }
+    pub fn status(&self) -> &str {
+        if self.status.1.elapsed() < Duration::from_secs(6) { &self.status.0 } else { "" }
+    }
+
+    /// Modifie le document avec historique ; en cas d'erreur, rien ne change.
+    pub fn edit<T>(&mut self, f: impl FnOnce(&mut Document) -> Result<T, String>) -> Option<T> {
+        self.leave_edit();
+        let before = self.doc.clone();
+        match f(&mut self.doc) {
+            Ok(v) => {
+                if self.doc != before {
+                    self.history.push(before);
+                    self.dirty = true;
+                }
+                Some(v)
+            }
+            Err(e) => {
+                self.doc = before;
+                self.say(e);
+                None
+            }
+        }
+    }
+
+    // ---- Lecture -----------------------------------------------------------
+
+    pub fn fps(&self) -> f64 {
+        self.doc.rate.real_fps()
+    }
+
+    fn start_audio(&mut self, rate: f64) -> bool {
+        let Some(out) = &self.audio else { return false };
+        out.stop();
+        if rate <= 0.0 || rate > 4.0 {
+            return false;
+        }
+        let fps = self.fps();
+        let mut t = (self.transport.pos - self.doc.header.timestamp as f64) / fps;
+        let path = if self.vi { self.audio_file.clone() } else { self.video.as_ref().filter(|v| v.info.has_audio).map(|v| v.path.clone()) };
+        let Some(path) = path else { return false };
+        if self.vi {
+            if let Some(r) = self.audio_ref {
+                // Une référence sans rapport avec le document est ignorée.
+                let offset = r - self.doc.header.timestamp as f64 / fps;
+                if offset.abs() < 600.0 {
+                    t -= offset;
+                }
+            }
+        }
+        out.set_volume(if self.muted { 0.0 } else { self.settings.volume });
+        // Le son de la vidéo part du début du fichier, l'image peut commencer un peu après.
+        let track = if self.vi {
+            0
+        } else {
+            t += self.video.as_ref().map_or(0.0, |v| v.info.video_start);
+            self.audio_track
+        };
+        match out.play(&path, track, t, rate) {
+            Ok(()) => true,
+            Err(e) => {
+                self.say(e);
+                false
+            }
+        }
+    }
+
+    pub fn play(&mut self, rate: f64) {
+        self.transport.pause();
+        let audio = self.start_audio(rate);
+        self.transport.play(rate, audio);
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(a) = &self.audio {
+            a.stop();
+        }
+        self.transport.pause();
+    }
+
+    pub fn goto(&mut self, frame: i64) {
+        self.stop();
+        self.transport.seek(frame as f64);
+    }
+
+    /// Image de la vidéo correspondant à une position du document.
+    pub fn video_index(&self, pos: f64) -> i64 {
+        let fps = self.video.as_ref().map_or(self.fps(), |v| v.info.fps());
+        self.doc.rate.video_index(pos - self.doc.header.timestamp as f64, fps)
+    }
+
+    /// Décalage de l'écran principal, actif seulement en lecture.
+    pub fn main_pos(&self) -> f64 {
+        if self.control_screen && self.transport.playing() {
+            (self.transport.pos + self.settings.main_delay_ms as f64 / 1000.0 * self.fps() * self.transport.rate).max(0.0)
+        } else {
+            self.transport.pos
+        }
+    }
+
+    fn tick(&mut self) {
+        if !self.transport.playing() {
+            return;
+        }
+        let audio = self.audio.as_ref().and_then(AudioOut::elapsed);
+        self.transport.tick(self.fps(), audio);
+        let at_start = self.transport.rate < 0.0 && self.transport.pos <= 0.0;
+        let at_end = self.transport.rate > 0.0 && self.video.as_ref().is_some_and(|v| {
+            v.frames().is_some_and(|n| n > 0 && self.video_index(self.transport.pos) >= n)
+        });
+        if at_start || at_end {
+            self.stop();
+            if at_end {
+                let v = self.video.as_ref().unwrap();
+                let last = self.doc.header.timestamp + self.doc.rate.from_video_index(v.frames().unwrap_or(0), v.info.fps()) - 1;
+                self.transport.seek(last as f64);
+            }
+        }
+    }
+
+    // ---- Édition de texte --------------------------------------------------
+
+    pub fn current_line(&self) -> Option<usize> {
+        match &self.editing {
+            Some(e) => Some(e.line),
+            None => self.doc.line_at(self.track, self.transport.frame()),
+        }
+    }
+
+    pub fn enter_edit(&mut self, line: usize) {
+        self.leave_edit();
+        self.stop();
+        self.track = self.doc.lines[line].track;
+        let n = self.doc.lines[line].char_len();
+        self.editing = Some(Editing { line, caret: n, sel: n, before: self.doc.clone() });
+    }
+
+    /// Valide la saisie en cours.
+    pub fn leave_edit(&mut self) {
+        if let Some(e) = self.editing.take() {
+            if e.before != self.doc {
+                self.history.push(e.before);
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn cancel_edit(&mut self) {
+        if let Some(e) = self.editing.take() {
+            if e.before == self.doc || files::ask("Voulez-vous vraiment annuler les modifications apportées à cette phrase ?") {
+                self.doc = e.before;
+            } else {
+                self.editing = Some(e);
+            }
+        }
+    }
+
+    fn type_text(&mut self, t: &str) {
+        let Some(e) = &mut self.editing else { return };
+        let (a, b) = (e.caret.min(e.sel), e.caret.max(e.sel));
+        self.doc.delete_text(e.line, a, b);
+        e.caret = self.doc.insert_text(e.line, a, t);
+        e.sel = e.caret;
+    }
+
+    fn selected_text(&self) -> Option<String> {
+        let e = self.editing.as_ref()?;
+        let (a, b) = (e.caret.min(e.sel), e.caret.max(e.sel));
+        (a < b).then(|| self.doc.lines[e.line].text.chars().skip(a).take(b - a).collect())
+    }
+
+    /// Touches propres au mode Édition. Vrai si la touche est traitée.
+    fn edit_key(&mut self, key: Key, m: egui::Modifiers) -> bool {
+        let Some(e) = &mut self.editing else { return false };
+        let len = self.doc.lines[e.line].char_len();
+        let plain = !m.command && !m.alt;
+        match key {
+            Key::ArrowLeft if plain => e.caret = e.caret.saturating_sub(1),
+            Key::ArrowRight if plain => e.caret = (e.caret + 1).min(len),
+            Key::Home => e.caret = 0,
+            Key::End => e.caret = len,
+            Key::Backspace | Key::Delete if plain => {
+                if e.caret == e.sel {
+                    if key == Key::Backspace {
+                        e.sel = e.caret.saturating_sub(1);
+                    } else {
+                        e.sel = (e.caret + 1).min(len);
+                    }
+                }
+                self.type_text("");
+                return true;
+            }
+            Key::Enter if m.command => {
+                self.type_text("\n");
+                return true;
+            }
+            _ => return false,
+        }
+        if !m.shift {
+            e.sel = e.caret;
+        }
+        true
+    }
+
+    fn attach_caret(&mut self, dir: i32) {
+        let Some((line, caret)) = self.editing.as_ref().map(|e| (e.line, e.caret)) else { return };
+        // L'image du curseur sert à choisir le signe précédent ou suivant.
+        let l = &self.doc.lines[line];
+        let seg = rythmeo_core::layout::segments(l).into_iter().find(|s| s.char_start <= caret && caret <= s.char_end);
+        let frame = seg.map_or(l.start(), |s| {
+            let end = s.frame_end.unwrap_or(l.last_frame());
+            let n = (s.char_end - s.char_start).max(1) as i64;
+            s.frame_start + (end - s.frame_start) * (caret - s.char_start) as i64 / n
+        });
+        if let Err(e) = self.doc.attach_caret(line, caret, frame, dir) {
+            self.say(e);
+        }
+    }
+
+    // ---- Clavier -----------------------------------------------------------
+
+    fn handle_keys(&mut self, ctx: &egui::Context) {
+        for ev in std::mem::take(&mut self.keys) {
+            match ev {
+                Event::Key { key, pressed: true, repeat, modifiers, .. } => {
+                    self.key_repeat = repeat;
+                    self.last_key = Some(key);
+                    if self.edit_key(key, modifiers) {
+                        continue;
+                    }
+                    if let Some(c) = command::shortcut(key, modifiers, self.editing.is_some()) {
+                        self.last_key = None;
+                        // Maintenir une touche ne répète que les déplacements.
+                        let repeatable = matches!(c, Cmd::Step(_) | Cmd::Sign1(_) | Cmd::Line(_) | Cmd::MoveSign(_) | Cmd::Attach(_) | Cmd::Volume(_) | Cmd::Undo | Cmd::Redo | Cmd::RoleLine(_) | Cmd::LoopStep(_));
+                        if !repeat || repeatable {
+                            self.run(c, ctx);
+                        }
+                    }
+                }
+                Event::Key { key, pressed: false, .. } => {
+                    if self.hold.as_ref().is_some_and(|h| h.key == key) {
+                        self.release_hold();
+                    }
+                }
+                Event::Text(t) => {
+                    if self.editing.is_some() {
+                        match t.as_str() {
+                            "²" => self.attach_caret(-1),
+                            "&" => self.attach_caret(1),
+                            _ => self.type_text(&t),
+                        }
+                    } else if !self.key_repeat {
+                        for c in t.chars() {
+                            if let Some(cmd) = command::detection_char(c) {
+                                let shuttle = matches!(cmd, Cmd::Play(_));
+                                self.run(cmd, ctx);
+                                // Une vitesse ne dure que le temps de l'appui.
+                                if let (true, true, Some(key)) = (shuttle, self.transport.playing(), self.last_key.take()) {
+                                    self.hold = Some(Hold { key, line: None });
+                                }
+                            }
+                        }
+                    }
+                }
+                Event::Copy => self.run(Cmd::Copy, ctx),
+                Event::Cut => self.run(Cmd::Cut, ctx),
+                Event::Paste(t) => {
+                    if ctx.input(|i| i.modifiers.shift && i.modifiers.command) {
+                        self.run(Cmd::OpenVideo, ctx);
+                    } else if self.editing.is_some() {
+                        self.type_text(&t);
+                    } else {
+                        self.run(Cmd::Paste, ctx);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Renseigne `repeat` et tient à jour les touches enfoncées.
+    pub(crate) fn track_repeats(&mut self, events: &mut [Event]) {
+        for e in events {
+            match e {
+                Event::Key { key, pressed: true, repeat, .. } => {
+                    if *repeat | !self.down.insert(*key) {
+                        *repeat = true;
+                    }
+                }
+                Event::Key { key, pressed: false, .. } => {
+                    self.down.remove(key);
+                }
+                Event::WindowFocused(false) => self.down.clear(),
+                _ => {}
+            }
+        }
+    }
+
+    /// Dans une boîte, une touche encore enfoncée depuis avant son ouverture ne doit rien valider.
+    /// Seuls l'effacement et les flèches y répètent utilement.
+    fn drop_held(&self, events: &mut Vec<Event>) {
+        let mut skip = false;
+        events.retain(|e| match e {
+            Event::Key { key, pressed: true, repeat, .. } => {
+                skip = *repeat && !matches!(key, Key::Backspace | Key::Delete | Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown);
+                !skip
+            }
+            Event::Text(_) => !skip,
+            _ => true,
+        });
+    }
+
+    // ---- Commandes ---------------------------------------------------------
+
+    pub fn run(&mut self, cmd: Cmd, ctx: &egui::Context) {
+        use Cmd::*;
+        let (track, frame) = (self.track, self.transport.frame());
+        match cmd {
+            New => self.new_document(),
+            Open => self.open_dialog(),
+            OpenBackup => self.open_backup(),
+            OpenPath(p) => {
+                if self.confirm_discard() {
+                    self.open_path(&p);
+                }
+            }
+            Save => self.save(false),
+            SaveAs => self.save(true),
+            SaveCopy => self.save_copy(),
+            ImportDetection => self.import_detection(),
+            ImportRoles => self.dialog = Dialog::import_roles(),
+            ExportScript => self.open_dialog_window(Dialog::export()),
+            ExportSubtitles => {
+                self.leave_edit();
+                self.export_subtitles();
+            }
+            OpenVideo => self.open_video(),
+            OpenAudio => self.open_audio(),
+            Properties => {
+                let d = Dialog::properties(&self.doc);
+                self.open_dialog_window(d);
+            }
+            Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
+
+            Undo | Redo => {
+                self.leave_edit();
+                let ok = if cmd == Undo { self.history.undo(&mut self.doc) } else { self.history.redo(&mut self.doc) };
+                if ok {
+                    self.dirty = true;
+                    self.refresh_audio();
+                }
+            }
+            Copy | Cut => match self.selected_text() {
+                Some(t) => {
+                    ctx.copy_text(t);
+                    if cmd == Cut {
+                        self.type_text("");
+                    }
+                }
+                None if self.editing.is_some() => {}
+                None => match self.current_line() {
+                    Some(i) => {
+                        let l = self.doc.lines[i].clone();
+                        // Le presse-papiers système doit être non vide pour que « coller » arrive.
+                        ctx.copy_text(if l.text.is_empty() { " ".into() } else { l.text.clone() });
+                        self.clip = Some(l);
+                        if cmd == Cut {
+                            self.edit(|d| {
+                                d.lines.remove(i);
+                                Ok(())
+                            });
+                        }
+                    }
+                    None => self.say("Aucune phrase à cet endroit."),
+                },
+            },
+            Paste => match self.clip.clone() {
+                Some(l) => {
+                    self.edit(|d| d.paste_line(&l, track, frame));
+                }
+                None => self.say("Aucune phrase copiée."),
+            },
+            SelectAll => {
+                if let Some(e) = &mut self.editing {
+                    e.sel = 0;
+                    e.caret = self.doc.lines[e.line].char_len();
+                }
+            }
+            Find => self.open_dialog_window(Dialog::Find),
+
+            TrackStep(n) => {
+                self.leave_edit();
+                self.track = (track as i8 + n).rem_euclid(TRACKS as i8) as u8;
+            }
+            Track(t) => {
+                self.leave_edit();
+                self.track = t;
+            }
+            Sign(k) => {
+                if k.is_in() {
+                    self.stop();
+                }
+                let done = self.edit(|d| d.add_sign(track, frame, k));
+                if let Some(i) = done.filter(|_| k.is_in()) {
+                    self.ask_role(i, false);
+                }
+            }
+            Loop => {
+                self.edit(|d| d.add_loop(frame));
+            }
+            Shot => {
+                self.edit(|d| d.add_shot(frame));
+            }
+            MoveSign(n) => match self.doc.sign_at(track, frame) {
+                Some((i, j)) => {
+                    if let Some((_, f)) = self.edit(|d| d.move_sign(i, j, frame + n)) {
+                        self.goto(f);
+                    }
+                }
+                None => self.say("Aucun signe à cette image."),
+            },
+            Delete => {
+                // Ordre de l'original : boucle, plan, puis signe (le début emporte la phrase).
+                if self.doc.loops.iter().any(|l| l.frame == frame) {
+                    self.edit(|d| {
+                        d.loops.retain(|l| l.frame != frame);
+                        d.renumber_loops();
+                        Ok(())
+                    });
+                } else if self.doc.shots.contains(&frame) {
+                    self.edit(|d| {
+                        d.shots.retain(|s| *s != frame);
+                        Ok(())
+                    });
+                } else {
+                    self.run(DeleteSign, ctx);
+                }
+            }
+            DeleteSign => match self.doc.sign_at(track, frame) {
+                Some((_, 0)) => self.run(DeleteLine, ctx),
+                Some((i, j)) => {
+                    self.edit(|d| {
+                        d.remove_sign(i, j);
+                        Ok(())
+                    });
+                }
+                None => self.say("Aucun signe à cette image."),
+            },
+            Attach(n) => match self.doc.sign_at(track, frame) {
+                Some((i, j)) => {
+                    self.edit(|d| d.nudge_anchor(i, j, n));
+                }
+                None => self.say("Aucun signe à cette image."),
+            },
+            Detach => match self.doc.sign_at(track, frame) {
+                Some((i, j)) if !self.doc.lines[i].signs[j].kind.is_bound() => {
+                    self.edit(|d| {
+                        d.lines[i].signs[j].anchor = None;
+                        Ok(())
+                    });
+                }
+                _ => self.say("Aucun signe à décrocher à cette image."),
+            },
+            DetachAll => {
+                if let Some(i) = self.current_line() {
+                    self.edit(|d| {
+                        d.detach_all(i);
+                        Ok(())
+                    });
+                }
+            }
+            ChangeKind(k) => match self.doc.sign_at(track, frame) {
+                Some((i, j)) => {
+                    let old = self.doc.lines[i].signs[j].kind;
+                    if old.is_in() != k.is_in() || old.is_out() != k.is_out() {
+                        self.say("Un signe de début ou de fin ne peut changer que de bouche ouverte à fermée.");
+                    } else {
+                        self.edit(|d| {
+                            d.lines[i].signs[j].kind = k;
+                            Ok(())
+                        });
+                    }
+                }
+                None => self.say("Aucun signe à cette image."),
+            },
+            ToggleEdit => {
+                if let Some(i) = self.editing.as_ref().map(|e| e.line) {
+                    // Valider une phrase ouverte la termine ici, si la tête de lecture a avancé.
+                    let l = &self.doc.lines[i];
+                    let (t, close) = (l.track, l.is_open() && frame > l.last_frame());
+                    self.leave_edit();
+                    if close {
+                        self.edit(|d| d.add_sign(t, frame, SignKind::OutOpen));
+                    }
+                } else if let Some(i) = self.current_line() {
+                    self.enter_edit(i);
+                } else {
+                    self.stop();
+                    if let Some(i) = self.edit(|d| d.add_sign(track, frame, SignKind::InOpen)) {
+                        self.ask_role(i, true);
+                    }
+                }
+            }
+            Cancel => {
+                if self.editing.is_some() {
+                    self.cancel_edit();
+                } else if let Some(i) = self.doc.open_line(track).filter(|_| !self.fullscreen) {
+                    // Annule la phrase en cours de création.
+                    self.edit(|d| {
+                        d.lines.remove(i);
+                        Ok(())
+                    });
+                } else if self.fullscreen {
+                    self.run(Fullscreen, ctx);
+                }
+            }
+            DeleteLine => {
+                if let Some(i) = self.current_line() {
+                    let l = &self.doc.lines[i];
+                    let text = if l.text.is_empty() { "vide".into() } else { format!("« {} »", l.clean_text()) };
+                    let role = match self.doc.role_name(l) {
+                        "" => "aucun rôle",
+                        n => n,
+                    };
+                    if files::ask(&format!("Voulez-vous vraiment supprimer la phrase {text} attribuée à {role} ?")) {
+                        self.edit(|d| {
+                            d.lines.remove(i);
+                            Ok(())
+                        });
+                    }
+                }
+            }
+            MoveTrack(t) => {
+                if let Some(i) = self.current_line() {
+                    if self.edit(|d| d.set_track(i, t)).is_some() {
+                        self.track = t;
+                    }
+                }
+            }
+            Off => {
+                if let Some(i) = self.current_line() {
+                    self.edit(|d| {
+                        d.lines[i].off = !d.lines[i].off;
+                        Ok(())
+                    });
+                }
+            }
+            SetRole(r) => {
+                if let Some(i) = self.current_line() {
+                    self.edit(|d| {
+                        d.lines[i].role = r;
+                        Ok(())
+                    });
+                }
+            }
+            Roles => {
+                let sel = self.current_line().and_then(|i| self.doc.lines[i].role.clone());
+                let target = self.current_line();
+                self.open_dialog_window(Dialog::Roles { sel, then: RoleThen { target, required: false, edit: false } });
+            }
+            DetectShots => {
+                if self.video.is_some() {
+                    self.open_dialog_window(Dialog::shots());
+                } else {
+                    self.say("Ouvrez d'abord une vidéo.");
+                }
+            }
+            Verify => {
+                self.leave_edit();
+                let p = rythmeo_core::verify::verify(&self.doc);
+                if p.is_empty() {
+                    self.say("Aucune erreur détectée.");
+                }
+                self.dialog = (!p.is_empty()).then_some(Dialog::Verify(p));
+            }
+            Shift => {
+                let d = Dialog::shift(&self.doc);
+                self.open_dialog_window(d);
+            }
+            Prefs => {
+                let d = Dialog::Prefs(Box::new(self.settings.clone()));
+                self.open_dialog_window(d);
+            }
+
+            PlayPause => if self.transport.playing() { self.stop() } else { self.play(1.0) },
+            Play(r) => if self.transport.rate == r { self.stop() } else { self.play(r) },
+            Stop => self.stop(),
+            Step(n) => {
+                self.stop();
+                self.goto((self.transport.frame() + n).max(0));
+            }
+            Sign1(n) => {
+                let m = if n > 0 { self.doc.next_mark(frame) } else { self.doc.prev_mark(frame) };
+                if let Some((f, t)) = m {
+                    self.track = t.unwrap_or(self.track);
+                    self.goto(f);
+                }
+            }
+            Line(n) | RoleLine(n) => {
+                let role = if let RoleLine(_) = cmd {
+                    let r = self.current_line().and_then(|i| self.doc.lines[i].role.clone());
+                    if r.is_none() {
+                        self.say("La phrase courante n'a pas de rôle.");
+                        return;
+                    }
+                    r
+                } else {
+                    None
+                };
+                self.leave_edit();
+                let i = if n > 0 { self.doc.next_line(frame, role.as_deref()) } else { self.doc.prev_line(frame, role.as_deref()) };
+                if let Some(i) = i {
+                    self.goto_line(i);
+                }
+            }
+            LoopStep(n) => {
+                self.leave_edit();
+                let f = if n > 0 {
+                    self.doc.loops.iter().map(|l| l.frame).find(|f| *f > frame)
+                } else {
+                    self.doc.loops.iter().rev().map(|l| l.frame).find(|f| *f < frame)
+                };
+                if let Some(f) = f {
+                    self.goto(f);
+                }
+            }
+            Timestamp => {
+                let ts = self.doc.header.timestamp;
+                let tc = if ts == 0 { "01:00:00:00".into() } else { self.doc.rate.format(ts) };
+                self.open_dialog_window(Dialog::Timestamp(tc));
+            }
+            Goto => {
+                let tc = self.doc.rate.format(frame);
+                self.open_dialog_window(Dialog::Goto(tc));
+            }
+            GotoFrame(f) => {
+                self.leave_edit();
+                self.goto(f);
+            }
+            Mark => match self.doc.bookmarks.iter().find(|b| b.frame == frame) {
+                Some(b) => {
+                    let m = format!("Cette position a déjà été mémorisée sous le nom « {} ».", b.label);
+                    self.say(m);
+                }
+                None if self.doc.bookmarks.len() >= 100 => self.say("100 positions au maximum."),
+                None => {
+                    let d = Dialog::Mark(format!("Position {}", self.doc.bookmarks.len() + 1));
+                    self.open_dialog_window(d);
+                }
+            },
+            DeleteMark => self.open_dialog_window(Dialog::Bookmarks),
+
+            ToggleText => self.show_text = !self.show_text,
+            ToggleGrid => self.show_grid = !self.show_grid,
+            Fullscreen => {
+                self.fullscreen = !self.fullscreen;
+                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
+            }
+            Zoom(k) => {
+                self.settings.zoom = (self.settings.zoom * k).clamp(1.0, 40.0);
+                self.settings.save();
+            }
+            Deinterlace => {
+                self.deinterlace = !self.deinterlace;
+                self.reload_video();
+            }
+            HighQuality => {
+                self.settings.high_quality = !self.settings.high_quality;
+                self.settings.save();
+                self.reload_video();
+            }
+            ControlScreen => self.control_screen = !self.control_screen,
+            AudioTrack(n) => {
+                self.audio_track = n;
+                self.vi = false;
+                let rate = self.transport.rate;
+                if rate != 0.0 {
+                    self.play(rate);
+                }
+            }
+            OptimizeVideo => {
+                if let Some(v) = self.video.as_ref().map(|v| v.source.clone()) {
+                    self.start_proxy(&v, false, "vous l'avez demandé");
+                }
+            }
+            ClearCache => {
+                if files::ask("Supprimer les copies de travail des vidéos ? Elles seront refaites au besoin.") {
+                    let freed = source::clean_cache(&crate::settings::proxy_dir(), Duration::ZERO);
+                    self.say(format!("{} Mo libérés.", freed / 1_000_000));
+                }
+            }
+            SwapAudio => {
+                if self.audio_file.is_some() {
+                    self.vi = !self.vi;
+                    let rate = self.transport.rate;
+                    if rate != 0.0 {
+                        self.play(rate);
+                    }
+                    self.say(if self.vi { "Version internationale (VI)" } else { "Version originale (VO)" });
+                } else {
+                    self.say("Aucun fichier audio associé (Fichier > Associer un fichier audio).");
+                }
+            }
+            Volume(d) => {
+                self.settings.volume = ((self.settings.volume + d).clamp(0.0, 1.0) * 10.0).round() / 10.0;
+                self.settings.save();
+                self.muted = false;
+                self.apply_volume();
+                self.say(format!("Volume {} %", (self.settings.volume * 100.0).round()));
+            }
+            Mute => {
+                self.muted = !self.muted;
+                self.apply_volume();
+                self.say(if self.muted { "Son coupé" } else { "Son rétabli" });
+            }
+            Shortcuts => self.open_dialog_window(Dialog::Shortcuts),
+            About => self.open_dialog_window(Dialog::About),
+            Notes => self.open_dialog_window(Dialog::Notes),
+            Website => {
+                let _ = open::that(env!("CARGO_PKG_REPOSITORY"));
+            }
+            Updates => {
+                let _ = open::that(concat!(env!("CARGO_PKG_REPOSITORY"), "/releases"));
+            }
+            FindNext => {
+                if self.query.text.is_empty() && self.query.role.is_none() {
+                    self.run(Find, ctx);
+                } else {
+                    self.find_next();
+                }
+            }
+            Reaction(c) => {
+                let text = rythmeo_core::reactions::find(c).unwrap_or_default();
+                let close = self.settings.auto_close_reactions.then_some(10);
+                let key = self.last_key.take();
+                let n = self.doc.lines.len();
+                if let Some(i) = self.edit(|d| d.toggle_reaction(track, frame, text, close)) {
+                    if self.doc.lines.len() > n {
+                        match key {
+                            Some(key) => self.hold = Some(Hold { key, line: Some((track, frame)) }),
+                            None => self.ask_role(i, false),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn apply_volume(&self) {
+        if let Some(a) = &self.audio {
+            a.set_volume(if self.muted { 0.0 } else { self.settings.volume });
+        }
+    }
+
+    pub fn find_next(&mut self) {
+        let frame = self.transport.frame();
+        let from = self.doc.line_at(self.track, frame).or_else(|| self.doc.lines.iter().rposition(|l| l.start() <= frame));
+        match self.query.next(&self.doc, from) {
+            Some(i) => self.goto_line(i),
+            None => self.say("Aucune phrase trouvée."),
+        }
+    }
+
+    /// Demande le rôle d'une nouvelle phrase ; `edit` ouvre ensuite la saisie du texte.
+    pub fn ask_role(&mut self, line: usize, edit: bool) {
+        if self.settings.ask_role {
+            let sel = self.last_role.clone().filter(|r| self.doc.role(r).is_some());
+            self.open_dialog_window(Dialog::Roles { sel, then: RoleThen { target: Some(line), required: true, edit } });
+        } else if edit {
+            self.enter_edit(line);
+        }
+    }
+
+    fn held_line(&self) -> Option<usize> {
+        let (t, f) = self.hold.as_ref()?.line?;
+        self.doc.lines.iter().position(|l| l.track == t && l.start() == f)
+    }
+
+    /// Relâcher une vitesse met en pause ; relâcher une réaction la termine et demande le rôle.
+    fn release_hold(&mut self) {
+        let line = self.held_line();
+        self.stop();
+        self.hold = None;
+        if let Some(i) = line {
+            let (frame, l) = (self.transport.frame(), &self.doc.lines[i]);
+            let (track, start, open) = (l.track, l.start(), l.is_open());
+            if frame > start + 1 {
+                self.doc.extend_reaction(i, frame);
+                if open {
+                    if let Err(e) = self.doc.add_sign(track, frame, SignKind::OutOpen) {
+                        self.say(e);
+                    }
+                }
+            }
+            self.ask_role(i, false);
+        }
+    }
+
+    pub fn goto_line(&mut self, i: usize) {
+        let l = &self.doc.lines[i];
+        let (t, f) = (l.track, l.start());
+        self.track = t;
+        self.goto(f);
+    }
+
+    pub fn open_dialog_window(&mut self, d: Dialog) {
+        self.leave_edit();
+        self.stop();
+        self.dialog = Some(d);
+    }
+
+    // ---- Rythmo ------------------------------------------------------------
+
+    pub fn rythmo_action(&mut self, a: rythmo::Action) {
+        use rythmo::Action::*;
+        match a {
+            Seek(p) => {
+                self.stop();
+                self.transport.seek(p.max(0.0));
+            }
+            Track(t) => {
+                if t != self.track {
+                    self.leave_edit();
+                }
+                self.track = t;
+            }
+            Edit(i) => self.enter_edit(i),
+            GrabSign(i, j) => {
+                self.leave_edit();
+                self.stop();
+                self.drag = Some((i, j, self.doc.clone()));
+            }
+            DragSign(f) => {
+                if let Some((i, j, _)) = self.drag {
+                    match self.doc.move_sign(i, j, f) {
+                        Ok((ni, _)) => self.drag.as_mut().unwrap().0 = ni,
+                        Err(e) => self.say(e),
+                    }
+                }
+            }
+            Drop => {
+                // Un glisser de la bande se termine sur une image entière.
+                self.transport.seek(self.transport.pos.round());
+                if let Some((_, _, before)) = self.drag.take() {
+                    if before != self.doc {
+                        self.history.push(before);
+                        self.dirty = true;
+                    }
+                }
+            }
+            Step(n) => {
+                self.stop();
+                self.goto((self.transport.frame() + n).max(0));
+            }
+            Context(t, f) => {
+                self.leave_edit();
+                self.track = t;
+                self.goto(f);
+            }
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.track_repeats(&mut raw.events);
+        // Hors boîte de dialogue, le clavier appartient à l'application : egui ne doit pas
+        // déplacer le focus avec Tab ou les flèches.
+        if self.dialog.is_some() || ctx.wants_keyboard_input() {
+            self.drop_held(&mut raw.events);
+            return;
+        }
+        let (keys, rest) = std::mem::take(&mut raw.events).into_iter().partition(command::is_keyboard);
+        raw.events = rest;
+        self.keys.extend::<Vec<Event>>(keys);
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        ctx.set_visuals(if self.settings.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
+            if self.confirm_discard() {
+                self.quitting = true;
+            } else {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            }
+        }
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        if let Some(p) = dropped.first() {
+            self.dropped(p);
+        }
+        // La fenêtre s'affiche d'abord : ouvrir une vidéo peut prendre un moment.
+        if let Some((n, f)) = self.pending.take() {
+            if n < 2 {
+                self.pending = Some((n + 1, f));
+                ctx.request_repaint();
+            } else {
+                self.open_path(&f);
+            }
+        }
+        if let Some(Ok(ok)) = self.ffmpeg.as_ref().map(|r| r.try_recv()) {
+            self.ffmpeg = None;
+            if !ok {
+                self.say("FFmpeg est introuvable : la vidéo et le son ne fonctionneront pas.");
+            }
+        }
+        self.tick();
+        if let Some(i) = self.held_line() {
+            let f = self.transport.frame();
+            self.doc.extend_reaction(i, f);
+        }
+        if self.hold.is_some() && ctx.input(|i| !i.raw.focused) {
+            self.release_hold();
+        }
+        self.handle_keys(ctx);
+        self.autosave();
+
+        let title = format!("{}{} - Rythmeo", if self.dirty { "*" } else { "" }, self.stem());
+        if title != self.title {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+
+        self.main_window(ctx);
+        self.control_window(ctx);
+        self.show_dialog(ctx);
+
+        if self.transport.playing() || self.drag.is_some() {
+            ctx.request_repaint();
+        } else if self.editing.is_some() || self.video_pending() || self.shot_job.is_some() || self.proxy_job.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        } else {
+            // Sauvegarde automatique et effacement des messages.
+            ctx.request_repaint_after(Duration::from_secs(2));
+        }
+    }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.settings.save();
+    }
+}

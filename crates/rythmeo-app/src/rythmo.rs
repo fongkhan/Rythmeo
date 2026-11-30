@@ -1,0 +1,364 @@
+//! Dessin de la bande rythmo et interactions à la souris.
+
+use rythmeo_core::{layout, Document, Line, SignKind, TRACKS};
+use eframe::egui::{self, text::CCursor, Align2, Color32, FontId, Galley, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
+use std::sync::Arc;
+
+/// Place de la barre de synchro, en fraction de la largeur.
+const SYNC: f32 = 0.25;
+
+pub struct Caret {
+    pub line: usize,
+    pub at: usize,
+    pub sel: usize,
+}
+
+pub struct View<'a> {
+    pub doc: &'a Document,
+    pub pos: f64,
+    /// Pixels par image.
+    pub zoom: f32,
+    pub track: u8,
+    pub show_text: bool,
+    pub show_grid: bool,
+    pub dark: bool,
+    pub caret: Option<Caret>,
+    pub interactive: bool,
+}
+
+pub enum Action {
+    Seek(f64),
+    Track(u8),
+    Edit(usize),
+    /// Début d'un déplacement de signe (phrase, signe).
+    GrabSign(usize, usize),
+    DragSign(i64),
+    Drop,
+    Step(i64),
+    /// Clic droit : place la tête sur l'image et la piste visées.
+    Context(u8, i64),
+}
+
+fn font(track_h: f32) -> FontId {
+    FontId::proportional((track_h * 0.46).clamp(11.0, 72.0))
+}
+
+struct Geometry {
+    rect: Rect,
+    sync_x: f32,
+    track_h: f32,
+    zoom: f32,
+    pos: f64,
+}
+
+impl Geometry {
+    fn x(&self, frame: f64) -> f32 {
+        self.sync_x + ((frame - self.pos) * self.zoom as f64) as f32
+    }
+    fn frame(&self, x: f32) -> f64 {
+        self.pos + ((x - self.sync_x) / self.zoom) as f64
+    }
+    fn track_rect(&self, t: u8) -> Rect {
+        let y = self.rect.top() + t as f32 * self.track_h;
+        Rect::from_min_size(Pos2::new(self.rect.left(), y), Vec2::new(self.rect.width(), self.track_h))
+    }
+    fn track_at(&self, y: f32) -> u8 {
+        (((y - self.rect.top()) / self.track_h).max(0.0) as u8).min(TRACKS - 1)
+    }
+}
+
+pub fn show(ui: &mut Ui, size: Vec2, v: &View) -> (Vec<Action>, egui::Response) {
+    let (rect, resp) = ui.allocate_exact_size(size, if v.interactive { Sense::click_and_drag() } else { Sense::hover() });
+    let g = Geometry { rect, sync_x: rect.left() + rect.width() * SYNC, track_h: rect.height() / TRACKS as f32, zoom: v.zoom, pos: v.pos };
+    paint(ui, &g, v);
+    let acts = if v.interactive { interact(ui, &g, v, &resp) } else { Vec::new() };
+    (acts, resp)
+}
+
+fn interact(ui: &Ui, g: &Geometry, v: &View, resp: &egui::Response) -> Vec<Action> {
+    let mut out = Vec::new();
+    let drag_id = resp.id.with("sign");
+    let Some(p) = resp.interact_pointer_pos().or(resp.hover_pos()) else { return out };
+    let track = g.track_at(p.y);
+    let sign = |p: Pos2| -> Option<(usize, usize)> {
+        let mut best: Option<(f32, usize, usize)> = None;
+        for (i, l) in v.doc.lines.iter().enumerate().filter(|(_, l)| l.track == g.track_at(p.y)) {
+            for (j, s) in l.signs.iter().enumerate() {
+                let d = (g.x(s.frame as f64) - p.x).abs();
+                if d < 7.0 && best.is_none_or(|b| d < b.0) {
+                    best = Some((d, i, j));
+                }
+            }
+        }
+        best.map(|b| (b.1, b.2))
+    };
+    if resp.drag_started_by(egui::PointerButton::Primary) {
+        // Le signe visé est celui sous l'endroit où le bouton a été pressé.
+        let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
+        let hit = if v.show_grid && v.caret.is_none() { sign(origin) } else { None };
+        ui.data_mut(|d| d.insert_temp(drag_id, hit.is_some()));
+        if let Some((i, j)) = hit {
+            out.push(Action::GrabSign(i, j));
+        }
+    }
+    if resp.dragged_by(egui::PointerButton::Primary) {
+        if ui.data(|d| d.get_temp::<bool>(drag_id)).unwrap_or(false) {
+            out.push(Action::DragSign(g.frame(p.x).round() as i64));
+        } else {
+            let dx = resp.drag_delta().x;
+            if dx != 0.0 {
+                out.push(Action::Seek(v.pos - (dx / v.zoom) as f64));
+            }
+        }
+    }
+    if resp.drag_stopped() {
+        out.push(Action::Drop);
+    }
+    if resp.double_clicked() {
+        if let Some(i) = v.doc.line_at(track, g.frame(p.x).round() as i64) {
+            out.push(Action::Track(track));
+            out.push(Action::Edit(i));
+        }
+    } else if resp.clicked() {
+        out.push(Action::Track(track));
+        if let Some((i, j)) = sign(p) {
+            out.push(Action::Seek(v.doc.lines[i].signs[j].frame as f64));
+        }
+    }
+    if resp.secondary_clicked() {
+        let f = sign(p).map_or(g.frame(p.x).floor() as i64, |(i, j)| v.doc.lines[i].signs[j].frame);
+        out.push(Action::Context(track, f.max(0)));
+    }
+    if resp.hovered() {
+        let y = ui.input(|i| i.events.iter().filter_map(|e| match e {
+            egui::Event::MouseWheel { delta, .. } => Some(delta.y + delta.x),
+            _ => None,
+        }).sum::<f32>());
+        if y != 0.0 {
+            out.push(Action::Step(if y > 0.0 { -1 } else { 1 }));
+        }
+    }
+    out
+}
+
+fn paint(ui: &Ui, g: &Geometry, v: &View) {
+    let p = ui.painter_at(g.rect);
+    let (bg, alt, ink, faint) = if v.dark {
+        (Color32::from_rgb(34, 37, 43), Color32::from_rgb(40, 44, 51), Color32::from_gray(235), Color32::from_gray(90))
+    } else {
+        (Color32::from_rgb(247, 244, 236), Color32::from_rgb(238, 234, 223), Color32::from_gray(20), Color32::from_gray(170))
+    };
+    for t in 0..TRACKS {
+        let r = g.track_rect(t);
+        p.rect_filled(r, 0.0, if t % 2 == 0 { bg } else { alt });
+        if t == v.track {
+            p.rect_filled(r, 0.0, if v.dark { Color32::from_rgb(44, 54, 72) } else { Color32::from_rgb(226, 235, 247) });
+            p.rect_filled(Rect::from_min_size(r.min, Vec2::new(4.0, r.height())), 0.0, Color32::from_rgb(90, 150, 255));
+        }
+    }
+    let (f0, f1) = (g.frame(g.rect.left()).floor() as i64 - 1, g.frame(g.rect.right()).ceil() as i64 + 1);
+
+    if v.show_grid {
+        let fps = v.doc.rate.fps as i64;
+        // Un repère par seconde, plus espacé si le zoom est faible.
+        let mut step = fps;
+        while (step as f32) * g.zoom < 60.0 {
+            step *= 2;
+        }
+        let mut f = f0.max(0).div_euclid(step) * step;
+        while f <= f1 {
+            let x = g.x(f as f64);
+            p.line_segment([Pos2::new(x, g.rect.top()), Pos2::new(x, g.rect.bottom())], Stroke::new(0.5_f32, faint.gamma_multiply(0.5)));
+            p.text(Pos2::new(x + 3.0, g.rect.bottom() - 1.0), Align2::LEFT_BOTTOM, v.doc.rate.format(f), FontId::monospace(10.0), faint);
+            f += step;
+        }
+    }
+    for &s in v.doc.shots.iter().filter(|s| (f0..=f1).contains(s)) {
+        let x = g.x(s as f64);
+        p.extend(Shape::dashed_line(&[Pos2::new(x, g.rect.top()), Pos2::new(x, g.rect.bottom())], Stroke::new(1.5_f32, ink), 6.0, 5.0));
+    }
+    for l in v.doc.loops.iter().filter(|l| (f0..=f1).contains(&l.frame)) {
+        let (x, c) = (g.x(l.frame as f64), Color32::from_rgb(70, 130, 255));
+        p.line_segment([Pos2::new(x, g.rect.top()), Pos2::new(x, g.rect.bottom())], Stroke::new(3.0_f32, c));
+        let m = g.rect.center().y;
+        for d in [-1.0, 1.0] {
+            p.line_segment([Pos2::new(x - 8.0, m - 8.0 * d), Pos2::new(x + 8.0, m + 8.0 * d)], Stroke::new(3.0_f32, c));
+        }
+        p.text(Pos2::new(x + 6.0, g.rect.top() + 2.0), Align2::LEFT_TOP, format!("Boucle {}", l.number), FontId::proportional(12.0), c);
+    }
+
+    for (i, l) in v.doc.lines.iter().enumerate() {
+        // Une phrase ouverte peut déborder à droite : on la garde dès qu'elle commence avant le bord.
+        if l.start() > f1 || (!l.is_open() && l.last_frame() < f0) || (l.is_open() && l.last_frame() + 2000 < f0) {
+            continue;
+        }
+        paint_line(&p, g, v, i, l, ink);
+    }
+
+    p.line_segment([Pos2::new(g.sync_x, g.rect.top()), Pos2::new(g.sync_x, g.rect.bottom())], Stroke::new(2.0_f32, Color32::from_rgb(235, 60, 50)));
+}
+
+/// Couleur de texte d'un rôle, éclaircie sur fond sombre.
+pub fn role_color(c: [u8; 3], dark: bool) -> Color32 {
+    let c = c.map(|x| x as f32);
+    let lum = 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+    let mix = |to: f32, k: f32| {
+        let m = c.map(|x| (x + (to - x) * k) as u8);
+        Color32::from_rgb(m[0], m[1], m[2])
+    };
+    if dark && lum < 150.0 {
+        mix(255.0, (150.0 - lum) / 150.0 * 0.75)
+    } else if !dark && lum > 150.0 {
+        mix(0.0, 0.45)
+    } else {
+        mix(0.0, 0.0)
+    }
+}
+
+fn paint_line(p: &egui::Painter, g: &Geometry, v: &View, idx: usize, l: &Line, ink: Color32) {
+    let r = g.track_rect(l.track);
+    let role = v.doc.role_of(l);
+    let color = role.map_or(ink, |r| role_color(r.color, v.dark));
+    let editing = v.caret.as_ref().is_some_and(|c| c.line == idx);
+    let x0 = g.x(l.start() as f64);
+    let x1 = g.x(l.last_frame().max(l.start() + 1) as f64);
+
+    let band = Rect::from_min_max(Pos2::new(x0, r.top() + r.height() * 0.2), Pos2::new(x1, r.bottom() - r.height() * 0.18));
+    p.rect_filled(band, 2.0, color.gamma_multiply(if editing { 0.28 } else { 0.12 }));
+
+    let name = role.map_or("—", |r| &r.name);
+    let label = format!("{}{}", name, if l.off { " (off)" } else { "" });
+    p.text(Pos2::new(x0 + 2.0, r.top() + 1.0), Align2::LEFT_TOP, label, FontId::proportional((r.height() * 0.17).clamp(9.0, 14.0)), color);
+
+    let base_y = band.center().y;
+    if v.show_text {
+        let chars: Vec<char> = l.text.chars().collect();
+        for s in layout::segments(l) {
+            let t: String = chars[s.char_start..s.char_end].iter().map(|&c| if c == '\n' { '↵' } else { c }).collect();
+            let galley = p.layout_no_wrap(t, font(g.track_h), color);
+            let x = g.x(s.frame_start as f64);
+            let w = s.frame_end.map_or(galley.size().x, |e| g.x(e as f64) - x);
+            if x + w < g.rect.left() || x > g.rect.right() || galley.size().x <= 0.0 {
+                continue;
+            }
+            let k = w / galley.size().x;
+            let top = base_y - galley.size().y / 2.0;
+            if let Some(c) = v.caret.as_ref().filter(|c| c.line == idx && c.at != c.sel) {
+                let (a, b) = (c.at.min(c.sel).max(s.char_start), c.at.max(c.sel).min(s.char_end));
+                if a < b {
+                    let cx = |n: usize| x + galley.pos_from_ccursor(CCursor::new(n - s.char_start)).left() * k;
+                    p.rect_filled(Rect::from_min_max(Pos2::new(cx(a), band.top()), Pos2::new(cx(b), band.bottom())), 0.0, Color32::from_rgba_unmultiplied(90, 150, 255, 110));
+                }
+            }
+            p.add(Shape::galley(Pos2::new(x, top), stretch(&galley, k), color));
+            if l.off {
+                let y = top + galley.size().y * 0.95;
+                p.line_segment([Pos2::new(x, y), Pos2::new(x + w, y)], Stroke::new(1.5_f32, color));
+            }
+        }
+    }
+    if editing {
+        let c = v.caret.as_ref().unwrap();
+        let x = caret_x(p, g, l, c.at);
+        if p.ctx().input(|i| i.time) % 1.0 < 0.6 {
+            p.line_segment([Pos2::new(x, r.top() + 4.0), Pos2::new(x, r.bottom() - 4.0)], Stroke::new(3.0_f32, Color32::from_rgb(255, 170, 40)));
+        }
+    }
+    if v.show_grid {
+        for s in &l.signs {
+            let x = g.x(s.frame as f64);
+            if x < g.rect.left() - 20.0 || x > g.rect.right() + 20.0 {
+                continue;
+            }
+            let here = l.track == v.track && s.frame == v.pos.floor() as i64;
+            if !s.kind.is_bound() {
+                let st = Stroke::new(1.0_f32, ink.gamma_multiply(if s.anchor.is_some() { 0.7 } else { 0.25 }));
+                p.line_segment([Pos2::new(x, band.top()), Pos2::new(x, band.bottom())], st);
+            }
+            draw_sign(p, Pos2::new(x, r.bottom() - r.height() * 0.1), (r.height() * 0.11).clamp(5.0, 12.0), s.kind, if here { Color32::from_rgb(255, 170, 40) } else { ink });
+        }
+    }
+}
+
+/// Abscisse du curseur dans une phrase étirée.
+fn caret_x(p: &egui::Painter, g: &Geometry, l: &Line, at: usize) -> f32 {
+    let chars: Vec<char> = l.text.chars().collect();
+    let segs = layout::segments(l);
+    let Some(s) = segs.iter().find(|s| s.char_start <= at && at <= s.char_end).or(segs.last()) else {
+        return g.x(l.start() as f64);
+    };
+    let t: String = chars[s.char_start..s.char_end].iter().map(|&c| if c == '\n' { '↵' } else { c }).collect();
+    let galley = p.layout_no_wrap(t, font(g.track_h), Color32::WHITE);
+    let x = g.x(s.frame_start as f64);
+    let w = s.frame_end.map_or(galley.size().x, |e| g.x(e as f64) - x);
+    x + galley.pos_from_ccursor(CCursor::new(at - s.char_start)).left() * w / galley.size().x.max(1.0)
+}
+
+/// Étire horizontalement un texte mis en forme.
+fn stretch(galley: &Arc<Galley>, k: f32) -> Arc<Galley> {
+    let mut g = Galley::clone(galley);
+    let sx = |r: &mut Rect| {
+        r.min.x *= k;
+        r.max.x *= k;
+    };
+    sx(&mut g.rect);
+    sx(&mut g.mesh_bounds);
+    for row in &mut g.rows {
+        sx(&mut row.rect);
+        sx(&mut row.visuals.mesh_bounds);
+        for vtx in &mut row.visuals.mesh.vertices {
+            vtx.pos.x *= k;
+        }
+    }
+    Arc::new(g)
+}
+
+pub fn draw_sign(p: &egui::Painter, c: Pos2, s: f32, kind: SignKind, ink: Color32) {
+    use SignKind::*;
+    let at = |x: f32, y: f32| c + Vec2::new(x * s, y * s);
+    let poly = |pts: Vec<Pos2>, col| Shape::convex_polygon(pts, col, Stroke::NONE);
+    let st = Stroke::new((s * 0.35).max(1.5), ink);
+    let arrow = |up: bool, col: Color32| {
+        let d = if up { 1.0 } else { -1.0 };
+        p.add(poly(vec![at(0.0, -1.0 * d), at(0.9, 0.1 * d), at(-0.9, 0.1 * d)], col));
+        p.add(poly(vec![at(-0.35, 0.0), at(0.35, 0.0), at(0.35, 1.0 * d), at(-0.35, 1.0 * d)], col));
+    };
+    match kind {
+        InOpen => arrow(true, Color32::from_rgb(40, 190, 70)),
+        InClose => arrow(false, Color32::from_rgb(40, 190, 70)),
+        OutOpen => arrow(true, Color32::from_rgb(225, 50, 45)),
+        OutClose => arrow(false, Color32::from_rgb(225, 50, 45)),
+        Mpb => {
+            p.line_segment([at(-1.0, -0.8), at(-1.0, 0.8)], st);
+            p.line_segment([at(1.0, -0.8), at(1.0, 0.8)], st);
+            p.line_segment([at(-1.0, 0.0), at(1.0, 0.0)], st);
+        }
+        Fvr => {
+            p.line_segment([at(-0.9, -0.8), at(0.9, 0.8)], st);
+            p.line_segment([at(-0.9, 0.8), at(0.9, -0.8)], st);
+        }
+        Weuque => {
+            p.circle_filled(at(0.0, -0.4), s * 0.55, ink);
+            p.line_segment([at(-0.8, 0.9), at(0.0, 0.0)], st);
+            p.line_segment([at(0.8, 0.9), at(0.0, 0.0)], st);
+        }
+        A => {
+            p.add(poly(vec![at(-1.0, -0.7), at(1.0, -0.7), at(0.5, 0.7), at(-0.5, 0.7)], ink));
+        }
+        O => {
+            let dome = (0..=8).map(|i| {
+                let a = std::f32::consts::PI * i as f32 / 8.0;
+                at(-a.cos(), 0.6 - 1.3 * a.sin())
+            }).collect();
+            p.add(poly(dome, ink));
+        }
+        I => {
+            p.line_segment([at(0.0, -0.9), at(0.0, 0.9)], st);
+            p.line_segment([at(-0.6, -0.2), at(0.0, -0.9)], st);
+            p.line_segment([at(0.6, -0.2), at(0.0, -0.9)], st);
+        }
+        Neutral => {
+            p.add(poly(vec![at(0.0, -0.8), at(0.9, 0.8), at(-0.9, 0.8)], ink));
+        }
+    }
+}

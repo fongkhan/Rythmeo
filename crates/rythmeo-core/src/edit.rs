@@ -1,0 +1,655 @@
+//! Opérations d'édition. Chaque opération laisse le document trié et cohérent.
+
+use crate::model::*;
+
+type Res<T = ()> = Result<T, String>;
+
+/// Historique par instantanés.
+#[derive(Default)]
+pub struct History {
+    undo: Vec<Document>,
+    redo: Vec<Document>,
+}
+
+impl History {
+    const MAX: usize = 200;
+
+    /// À appeler avec l'état *avant* modification.
+    pub fn push(&mut self, before: Document) {
+        self.undo.push(before);
+        if self.undo.len() > Self::MAX {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+    pub fn undo(&mut self, doc: &mut Document) -> bool {
+        let Some(d) = self.undo.pop() else { return false };
+        self.redo.push(std::mem::replace(doc, d));
+        true
+    }
+    pub fn redo(&mut self, doc: &mut Document) -> bool {
+        let Some(d) = self.redo.pop() else { return false };
+        self.undo.push(std::mem::replace(doc, d));
+        true
+    }
+    pub fn clear(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+    }
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+}
+
+fn byte_at(s: &str, char_idx: usize) -> usize {
+    s.char_indices().nth(char_idx).map_or(s.len(), |(i, _)| i)
+}
+
+impl Document {
+    // ---- Recherche ---------------------------------------------------------
+
+    /// Phrase de la piste couvrant `frame` (une phrase ouverte s'étend jusqu'à la suivante).
+    pub fn line_at(&self, track: u8, frame: i64) -> Option<usize> {
+        // Deux phrases peuvent partager une image : la plus récente l'emporte.
+        self.lines.iter().rposition(|l| l.track == track && l.contains(frame))
+            .or_else(|| self.open_line(track).filter(|&i| self.lines[i].start() <= frame))
+    }
+
+    /// Phrase non terminée de la piste.
+    pub fn open_line(&self, track: u8) -> Option<usize> {
+        self.lines.iter().position(|l| l.track == track && l.is_open())
+    }
+
+    /// Signe de la piste placé exactement sur `frame`.
+    pub fn sign_at(&self, track: u8, frame: i64) -> Option<(usize, usize)> {
+        self.lines.iter().enumerate().rev().filter(|(_, l)| l.track == track).find_map(|(i, l)| {
+            l.signs.iter().position(|s| s.frame == frame).map(|j| (i, j))
+        })
+    }
+
+    /// Trie puis retrouve la phrase `i`, identifiée par piste et début.
+    fn resort(&mut self, i: usize) -> usize {
+        let (t, s) = (self.lines[i].track, self.lines[i].start());
+        self.sort();
+        self.lines.iter().rposition(|l| l.track == t && l.start() == s).unwrap_or(0)
+    }
+
+    /// Vrai si `[a, b]` chevauche une autre phrase de la piste (les bornes peuvent se toucher).
+    fn overlaps(&self, track: u8, a: i64, b: i64, except: Option<usize>) -> bool {
+        self.lines.iter().enumerate().any(|(i, l)| {
+            let hit = (l.start() < b && a < l.last_frame()) || l.start() == a || (a < l.start() && l.start() < b);
+            Some(i) != except && l.track == track && hit
+        })
+    }
+
+    // ---- Navigation --------------------------------------------------------
+
+    /// Repères de navigation : signes de toutes les pistes, boucles et plans. La piste est celle du signe.
+    fn marks(&self) -> impl Iterator<Item = (i64, Option<u8>)> + '_ {
+        self.lines.iter().flat_map(|l| l.signs.iter().map(|s| (s.frame, Some(l.track))))
+            .chain(self.loops.iter().map(|l| (l.frame, None)))
+            .chain(self.shots.iter().map(|s| (*s, None)))
+    }
+    pub fn next_mark(&self, frame: i64) -> Option<(i64, Option<u8>)> {
+        self.marks().filter(|m| m.0 > frame).min_by_key(|m| (m.0, m.1.unwrap_or(TRACKS)))
+    }
+    pub fn prev_mark(&self, frame: i64) -> Option<(i64, Option<u8>)> {
+        self.marks().filter(|m| m.0 < frame).min_by_key(|m| (-m.0, m.1.unwrap_or(TRACKS)))
+    }
+    pub fn next_line(&self, frame: i64, role: Option<&str>) -> Option<usize> {
+        self.lines.iter().position(|l| l.start() > frame && (role.is_none() || l.role.as_deref() == role))
+    }
+    pub fn prev_line(&self, frame: i64, role: Option<&str>) -> Option<usize> {
+        self.lines.iter().rposition(|l| l.start() < frame && (role.is_none() || l.role.as_deref() == role))
+    }
+
+    // ---- Signes ------------------------------------------------------------
+
+    /// Ajoute un signe sur la piste ; un signe de début crée une phrase. Renvoie la phrase.
+    pub fn add_sign(&mut self, track: u8, frame: i64, kind: SignKind) -> Res<usize> {
+        if kind.is_in() {
+            if self.open_line(track).is_some() {
+                return Err("Terminez d'abord la phrase en cours sur cette piste.".into());
+            }
+            if self.lines.iter().any(|l| l.track == track && l.start() <= frame && frame < l.last_frame().max(l.start() + 1)) {
+                return Err("Une phrase existe déjà à cet endroit.".into());
+            }
+            self.lines.push(Line { track, signs: vec![Sign { frame, kind, anchor: Some(0) }], ..Default::default() });
+            return Ok(self.resort(self.lines.len() - 1));
+        }
+        if kind.is_out() {
+            let i = self.open_line(track).filter(|&i| self.lines[i].start() <= frame)
+                .ok_or("Aucune phrase en cours à terminer sur cette piste.")?;
+            let l = &self.lines[i];
+            if frame <= l.last_frame() {
+                return Err("La fin doit suivre le dernier signe de la phrase.".into());
+            }
+            if self.overlaps(track, l.start(), frame, Some(i)) {
+                return Err("La phrase en chevaucherait une autre.".into());
+            }
+            let anchor = Some(l.char_len());
+            self.lines[i].signs.push(Sign { frame, kind, anchor });
+            return Ok(i);
+        }
+        let i = self.line_at(track, frame).ok_or("Aucune phrase à cet endroit.")?;
+        let (start, last) = (self.lines[i].start(), self.lines[i].last_frame());
+        if frame > last && self.overlaps(track, start, frame, Some(i)) {
+            return Err("La phrase en chevaucherait une autre.".into());
+        }
+        let l = &mut self.lines[i];
+        if let Some(s) = l.signs.iter_mut().find(|s| s.frame == frame) {
+            if s.kind.is_bound() {
+                return Err("Un signe de début ou de fin occupe déjà cette image.".into());
+            }
+            s.kind = kind;
+            return Ok(i);
+        }
+        l.signs.push(Sign { frame, kind, anchor: None });
+        l.sort_signs();
+        Ok(i)
+    }
+
+    /// Ouvre une réaction, ou la ferme si une phrase est ouverte sur la piste.
+    pub fn toggle_reaction(&mut self, track: u8, frame: i64, text: &str, auto_close: Option<i64>) -> Res<usize> {
+        if self.open_line(track).is_some_and(|i| self.lines[i].start() < frame) {
+            return self.add_sign(track, frame, SignKind::OutOpen);
+        }
+        let i = self.add_sign(track, frame, SignKind::InOpen)?;
+        self.lines[i].text = text.into();
+        self.lines[i].reac = true;
+        if let Some(len) = auto_close {
+            // Ne déborde jamais sur la phrase suivante.
+            let limit = self.lines.iter().filter(|l| l.track == track && l.start() > frame).map(Line::start).min();
+            let end = (frame + len.max(1)).min(limit.unwrap_or(i64::MAX));
+            self.add_sign(track, end, SignKind::OutOpen)?;
+        }
+        Ok(i)
+    }
+
+    /// Supprime un signe. Supprimer le début supprime la phrase entière.
+    pub fn remove_sign(&mut self, line: usize, sign: usize) {
+        if sign == 0 {
+            self.lines.remove(line);
+        } else {
+            self.lines[line].signs.remove(sign);
+        }
+    }
+
+    /// Déplace un signe sans croiser ses voisins. Renvoie (phrase, image finale).
+    pub fn move_sign(&mut self, line: usize, sign: usize, to: i64) -> Res<(usize, i64)> {
+        let l = &self.lines[line];
+        let lo = if sign > 0 { l.signs[sign - 1].frame + 1 } else { 0 };
+        let hi = l.signs.get(sign + 1).map_or(i64::MAX, |s| s.frame - 1);
+        if lo > hi {
+            return Err("Pas de place pour déplacer ce signe.".into());
+        }
+        let to = to.clamp(lo, hi);
+        let a = if sign == 0 { to } else { l.start() };
+        let b = if sign + 1 == l.signs.len() { to } else { l.last_frame() };
+        if self.overlaps(l.track, a, b, Some(line)) {
+            return Err("La phrase en chevaucherait une autre.".into());
+        }
+        self.lines[line].signs[sign].frame = to;
+        Ok((self.resort(line), to))
+    }
+
+    pub fn detach_all(&mut self, line: usize) {
+        for s in &mut self.lines[line].signs {
+            if !s.kind.is_bound() {
+                s.anchor = None;
+            }
+        }
+    }
+
+    /// Bornes autorisées pour l'accroche d'un signe, selon ses voisins accrochés.
+    fn anchor_bounds(l: &Line, sign: usize) -> (usize, usize) {
+        let lo = l.signs[..sign].iter().filter_map(|s| s.anchor).max().unwrap_or(0);
+        let hi = l.signs[sign + 1..].iter().filter_map(|s| s.anchor).min().unwrap_or(l.char_len());
+        (lo, hi)
+    }
+
+    /// Accroche le signe au caractère `at`, en respectant l'ordre des accroches voisines.
+    pub fn attach(&mut self, line: usize, sign: usize, at: usize) -> Res {
+        let l = &mut self.lines[line];
+        if l.signs[sign].kind.is_bound() {
+            return Err("Ce signe est toujours accroché au bord de la phrase.".into());
+        }
+        let (lo, hi) = Self::anchor_bounds(l, sign);
+        if at < lo || at > hi || at == 0 || at >= l.char_len() {
+            return Err("Ce caractère ne peut pas être accroché à ce signe.".into());
+        }
+        l.signs[sign].anchor = Some(at);
+        Ok(())
+    }
+
+    /// Déplace l'accroche d'un signe d'un caractère (l'accroche d'abord s'il est libre).
+    pub fn nudge_anchor(&mut self, line: usize, sign: usize, delta: i64) -> Res {
+        let l = &self.lines[line];
+        let at = match l.signs[sign].anchor {
+            Some(a) => a as i64 + delta,
+            None => {
+                // Position proportionnelle dans la phrase, comme point de départ.
+                let (a, b) = (l.start(), l.last_frame().max(l.start() + 1));
+                let x = (l.signs[sign].frame - a) as f64 / (b - a) as f64;
+                let (lo, hi) = Self::anchor_bounds(l, sign);
+                let lo = lo.max(1) as i64;
+                let hi = (hi.min(l.char_len().saturating_sub(1)) as i64).max(lo);
+                ((x * l.char_len() as f64).round() as i64).clamp(lo, hi)
+            }
+        };
+        self.attach(line, sign, usize::try_from(at).map_err(|_| "Début du texte atteint.")?)
+    }
+
+    /// Accroche le caractère du curseur au signe précédent (`dir < 0`) ou suivant de `frame`.
+    pub fn attach_caret(&mut self, line: usize, caret: usize, frame: i64, dir: i32) -> Res {
+        let l = &self.lines[line];
+        let free = |s: &Sign| !s.kind.is_bound();
+        let j = if dir < 0 {
+            l.signs.iter().rposition(|s| free(s) && s.frame <= frame)
+        } else {
+            l.signs.iter().position(|s| free(s) && s.frame > frame)
+        };
+        self.attach(line, j.ok_or("Aucun signe à accrocher de ce côté.")?, caret)
+    }
+
+    // ---- Texte -------------------------------------------------------------
+
+    /// Insère du texte et décale les accroches. Renvoie la nouvelle position du curseur.
+    pub fn insert_text(&mut self, line: usize, at: usize, text: &str) -> usize {
+        let t: String = text.replace("\r\n", "\n").chars().filter(|c| *c == '\n' || !c.is_control()).collect();
+        let n = t.chars().count();
+        let l = &mut self.lines[line];
+        let at = at.min(l.char_len());
+        let b = byte_at(&l.text, at);
+        l.text.insert_str(b, &t);
+        for s in &mut l.signs {
+            if let Some(a) = &mut s.anchor {
+                if *a > at || (*a == at && (at > 0 || s.kind.is_out())) {
+                    *a += n;
+                }
+            }
+        }
+        at + n
+    }
+
+    /// Supprime `[from, to)` et ramène les accroches.
+    pub fn delete_text(&mut self, line: usize, from: usize, to: usize) {
+        let l = &mut self.lines[line];
+        let len = l.char_len();
+        let (from, to) = (from.min(len), to.min(len));
+        if from >= to {
+            return;
+        }
+        let (a, b) = (byte_at(&l.text, from), byte_at(&l.text, to));
+        l.text.replace_range(a..b, "");
+        let new_len = len - (to - from);
+        for s in &mut l.signs {
+            if let Some(x) = s.anchor {
+                let x = if x >= to { x - (to - from) } else { x.min(from) };
+                // Un signe intérieur ramené au bord du texte n'est plus accroché à rien.
+                s.anchor = if !s.kind.is_bound() && (x == 0 || x >= new_len) { None } else { Some(x) };
+            }
+        }
+    }
+
+    // ---- Phrases -----------------------------------------------------------
+
+    fn slot_free(&self, l: &Line, track: u8) -> bool {
+        !(l.is_open() && self.open_line(track).is_some()) && !self.overlaps(track, l.start(), l.last_frame(), None)
+    }
+
+    pub fn set_track(&mut self, line: usize, track: u8) -> Res<usize> {
+        let l = &self.lines[line];
+        if l.track == track {
+            return Ok(line);
+        }
+        if !self.slot_free(l, track) {
+            return Err(format!("La piste {} est déjà occupée à cet endroit.", track + 1));
+        }
+        self.lines[line].track = track;
+        Ok(self.resort(line))
+    }
+
+    /// Colle une phrase copiée à `frame` sur `track`.
+    pub fn paste_line(&mut self, src: &Line, track: u8, frame: i64) -> Res<usize> {
+        let mut l = src.clone();
+        l.shift(frame - l.start());
+        l.track = track;
+        if l.role.as_deref().is_some_and(|r| self.role(r).is_none()) {
+            l.role = None;
+        }
+        if !self.slot_free(&l, track) {
+            return Err("Une phrase existe déjà à cet endroit.".into());
+        }
+        self.lines.push(l);
+        Ok(self.resort(self.lines.len() - 1))
+    }
+
+    // ---- Boucles et plans --------------------------------------------------
+
+    /// Une boucle ne peut pas couper une phrase.
+    pub fn add_loop(&mut self, frame: i64) -> Res {
+        if self.loops.iter().any(|l| l.frame == frame) {
+            return Err("Une boucle existe déjà à cette image.".into());
+        }
+        if self.lines.iter().any(|l| l.start() < frame && frame < l.last_frame()) {
+            return Err("Une boucle ne peut pas couper une phrase.".into());
+        }
+        self.loops.push(Loop { frame, number: 0 });
+        self.sort();
+        Ok(())
+    }
+
+    pub fn add_shot(&mut self, frame: i64) -> Res {
+        if self.shots.contains(&frame) {
+            return Err("Un changement de plan existe déjà à cette image.".into());
+        }
+        self.shots.push(frame);
+        self.sort();
+        Ok(())
+    }
+
+    /// Prolonge une réaction maintenue : des « _ » avant la parenthèse fermante, à raison d'un
+    /// caractère pour deux images moins deux (mesuré sur un projet Cappella 3.7) ; la fin suit la lecture.
+    pub fn extend_reaction(&mut self, line: usize, frame: i64) {
+        let l = &self.lines[line];
+        let elapsed = frame - l.start();
+        if elapsed <= 1 {
+            return;
+        }
+        let limit = self.lines.iter().filter(|o| o.track == l.track && o.start() > l.start()).map(Line::start).min();
+        let l = &mut self.lines[line];
+        if let Some(s) = l.signs.iter_mut().find(|s| s.kind.is_out()) {
+            s.frame = frame.min(limit.unwrap_or(i64::MAX));
+        }
+        if l.text == "X" {
+            return;
+        }
+        let mut at = l.char_len() - l.text.ends_with(')') as usize;
+        while (at as i64) < elapsed / 2 - 2 {
+            self.insert_text(line, at, "_");
+            at += 1;
+        }
+    }
+
+    // ---- Document ----------------------------------------------------------
+
+    /// Décale toute la rythmo. Refusé si un élément passait sous zéro.
+    pub fn shift_all(&mut self, delta: i64) -> Res {
+        let min = self.lines.iter().map(Line::start).chain(self.loops.iter().map(|l| l.frame)).chain(self.shots.iter().copied()).min();
+        if min.is_some_and(|m| m + delta < 0) {
+            return Err("Le décalage placerait des éléments avant 00:00:00:00.".into());
+        }
+        self.lines.iter_mut().for_each(|l| l.shift(delta));
+        self.loops.iter_mut().for_each(|l| l.frame += delta);
+        self.shots.iter_mut().for_each(|s| *s += delta);
+        Ok(())
+    }
+
+    pub fn remove_role(&mut self, id: &str) -> Res {
+        let n = self.lines_of(id);
+        if n > 0 {
+            let name = self.role(id).map_or("", |r| &r.name);
+            return Err(format!("Impossible de supprimer le rôle « {name} » affecté à {n} phrases."));
+        }
+        self.roles.retain(|r| r.id != id);
+        Ok(())
+    }
+
+    /// Importe des rôles en ignorant ceux dont le nom existe déjà. Renvoie le nombre ajouté.
+    pub fn import_roles(&mut self, roles: &[Role]) -> usize {
+        let mut n = 0;
+        for r in roles {
+            if self.role_by_name(&r.name).is_none() {
+                let id = self.make_role_id(&r.name);
+                self.roles.push(Role { id, ..r.clone() });
+                n += 1;
+            }
+        }
+        self.sort_roles();
+        n
+    }
+
+    /// Fusionne la détection d'un autre document (phrases, boucles, plans).
+    /// Une phrase qui en chevaucherait une autre va sur une piste libre, sinon elle est ignorée.
+    /// Renvoie (ajoutées, ignorées).
+    pub fn import_detection(&mut self, mut other: Document) -> (usize, usize) {
+        other.set_rate(self.rate);
+        self.import_roles(&other.roles);
+        let (mut added, mut skipped) = (0, 0);
+        for l in &other.lines {
+            let role = other.role_of(l).and_then(|r| self.role_by_name(&r.name)).map(|r| r.id.clone());
+            let l2 = Line { role, ..l.clone() };
+            let mut tracks = std::iter::once(l.track).chain((0..TRACKS).filter(|t| *t != l.track));
+            if tracks.any(|t| self.paste_line(&l2, t, l.start()).is_ok()) {
+                added += 1;
+            } else {
+                skipped += 1;
+            }
+        }
+        self.loops.extend(other.loops);
+        self.shots.extend(other.shots);
+        self.sort();
+        (added, skipped)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use SignKind::*;
+
+    fn doc() -> Document {
+        let mut d = Document::new();
+        d.add_sign(0, 100, InOpen).unwrap();
+        d.insert_text(0, 0, "Bonjour");
+        d.add_sign(0, 120, Mpb).unwrap();
+        d.add_sign(0, 150, OutOpen).unwrap();
+        d
+    }
+    fn anchors(d: &Document) -> Vec<Option<usize>> {
+        d.lines[0].signs.iter().map(|s| s.anchor).collect()
+    }
+
+    #[test]
+    fn build_a_line() {
+        let d = doc();
+        assert_eq!(anchors(&d), [Some(0), None, Some(7)]);
+        assert!(!d.lines[0].is_open());
+        assert_eq!(d.line_at(0, 100), Some(0));
+        assert_eq!(d.line_at(0, 151), None);
+        assert_eq!(d.line_at(1, 120), None);
+    }
+
+    #[test]
+    fn forbidden_signs() {
+        let mut d = doc();
+        assert!(d.add_sign(0, 130, InOpen).is_err(), "dans une phrase");
+        assert!(d.add_sign(0, 100, InOpen).is_err(), "même début");
+        assert!(d.add_sign(0, 200, Mpb).is_err(), "hors phrase");
+        assert!(d.add_sign(0, 140, OutClose).is_err(), "déjà fermée");
+        d.add_sign(0, 150, InClose).expect("une phrase peut commencer où l'autre finit");
+        assert!(d.add_sign(0, 300, InOpen).is_err(), "phrase en cours");
+        d.add_sign(0, 160, OutOpen).expect("la seconde se ferme normalement");
+    }
+
+    #[test]
+    fn closing_cannot_swallow_next_line() {
+        let mut d = doc();
+        d.add_sign(0, 50, InOpen).unwrap();
+        assert!(d.clone().add_sign(0, 60, OutOpen).is_ok());
+        assert!(d.clone().add_sign(0, 100, OutOpen).is_ok(), "bornes jointives");
+        assert!(d.add_sign(0, 200, OutOpen).is_err());
+    }
+
+    #[test]
+    fn text_edits_move_anchors() {
+        let mut d = doc();
+        d.attach(0, 1, 3).unwrap();
+        d.insert_text(0, 0, "Oh ");
+        assert_eq!(anchors(&d), [Some(0), Some(6), Some(10)]);
+        d.insert_text(0, 10, " !");
+        assert_eq!(anchors(&d), [Some(0), Some(6), Some(12)]);
+        d.delete_text(0, 0, 3);
+        assert_eq!(anchors(&d), [Some(0), Some(3), Some(9)]);
+        d.delete_text(0, 0, 99);
+        assert_eq!(d.lines[0].text, "");
+        assert_eq!(anchors(&d), [Some(0), None, Some(0)]);
+        d.insert_text(0, 0, "été");
+        assert_eq!(anchors(&d), [Some(0), None, Some(3)]);
+    }
+
+    #[test]
+    fn attach_respects_order() {
+        let mut d = doc();
+        d.add_sign(0, 130, Neutral).unwrap();
+        d.attach(0, 2, 4).unwrap();
+        assert!(d.attach(0, 1, 5).is_err());
+        assert!(d.attach(0, 1, 0).is_err());
+        d.attach(0, 1, 2).unwrap();
+        d.nudge_anchor(0, 1, 1).unwrap();
+        assert_eq!(anchors(&d), [Some(0), Some(3), Some(4), Some(7)]);
+        d.detach_all(0);
+        assert_eq!(anchors(&d), [Some(0), None, None, Some(7)]);
+        d.nudge_anchor(0, 1, 1).unwrap();
+        assert!(d.lines[0].signs[1].anchor.is_some());
+    }
+
+    #[test]
+    fn signs_cannot_cross() {
+        let mut d = doc();
+        assert_eq!(d.move_sign(0, 1, 500).unwrap(), (0, 149));
+        assert_eq!(d.move_sign(0, 0, 500).unwrap(), (0, 148));
+        assert_eq!(d.move_sign(0, 0, -10).unwrap(), (0, 0));
+    }
+
+    #[test]
+    fn moving_cannot_overlap_neighbour() {
+        let mut d = doc();
+        d.add_sign(0, 160, InOpen).unwrap();
+        d.add_sign(0, 180, OutOpen).unwrap();
+        assert!(d.move_sign(0, 2, 170).is_err());
+        assert!(d.move_sign(0, 2, 160).is_ok());
+    }
+
+    #[test]
+    fn reactions() {
+        let mut d = Document::new();
+        d.toggle_reaction(1, 10, "ah", None).unwrap();
+        assert!(d.lines[0].is_open() && d.lines[0].reac);
+        d.toggle_reaction(1, 20, "ah", None).unwrap();
+        assert_eq!(d.lines[0].out(), Some(20));
+        d.toggle_reaction(1, 12, "oh", Some(5)).unwrap_err();
+        d.toggle_reaction(1, 5, "oh", Some(50)).unwrap();
+        assert_eq!(d.lines[0].out(), Some(10), "limitée par la phrase suivante");
+    }
+
+    #[test]
+    fn tracks_and_paste() {
+        let mut d = doc();
+        let copy = d.lines[0].clone();
+        assert!(d.paste_line(&copy, 0, 120).is_err());
+        d.paste_line(&copy, 1, 100).unwrap();
+        assert!(d.set_track(0, 1).is_err());
+        d.set_track(0, 2).unwrap();
+        assert_eq!(d.lines.iter().map(|l| l.track).collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[test]
+    fn loops_renumber() {
+        let mut d = Document::new();
+        d.first_loop = 5;
+        d.add_loop(100).unwrap();
+        d.add_loop(50).unwrap();
+        assert!(d.add_loop(50).is_err());
+        assert_eq!(d.loops, [Loop { frame: 50, number: 5 }, Loop { frame: 100, number: 6 }]);
+        d.loops.remove(0);
+        d.renumber_loops();
+        assert_eq!(d.loops, [Loop { frame: 100, number: 5 }]);
+    }
+
+    #[test]
+    fn shift_refuses_negative() {
+        let mut d = doc();
+        assert!(d.shift_all(-101).is_err());
+        assert_eq!(d.lines[0].start(), 100);
+        d.shift_all(-100).unwrap();
+        assert_eq!(d.lines[0].start(), 0);
+    }
+
+    #[test]
+    fn roles_are_unique_and_protected() {
+        let mut d = doc();
+        let id = d.add_role("Policier").unwrap();
+        assert!(d.add_role("  policier ").is_err());
+        assert!(d.add_role(" ").is_err());
+        d.lines[0].role = Some(id.clone());
+        assert!(d.remove_role(&id).is_err());
+        assert_eq!(d.add_role("1er garde").unwrap(), "_1er_garde");
+    }
+
+    #[test]
+    fn import_moves_to_free_track() {
+        let mut d = doc();
+        let mut o = doc();
+        let id = o.add_role("Zoé").unwrap();
+        o.lines[0].role = Some(id);
+        assert_eq!(d.import_detection(o), (1, 0));
+        assert_eq!(d.lines[1].track, 1);
+        assert_eq!(d.role_name(&d.lines[1]), "Zoé");
+    }
+
+    #[test]
+    fn loops_cannot_cut_lines() {
+        let mut d = doc();
+        assert!(d.add_loop(120).is_err());
+        d.add_loop(100).unwrap();
+        d.add_loop(150).unwrap();
+    }
+
+    #[test]
+    fn held_reactions_stretch() {
+        let mut d = Document::new();
+        d.toggle_reaction(0, 10, "(réac)", None).unwrap();
+        d.extend_reaction(0, 11);
+        assert_eq!(d.lines[0].text, "(réac)");
+        // (durée, nombre de « _ ») relevés dans un projet réel.
+        for (n, underscores) in [(16, 1), (18, 2), (19, 2), (20, 3), (22, 4), (120, 53)] {
+            d.extend_reaction(0, 10 + n);
+            assert_eq!(d.lines[0].text.matches('_').count(), underscores, "{n} images");
+        }
+        let mut d = Document::new();
+        d.toggle_reaction(0, 10, "oh", Some(10)).unwrap();
+        d.toggle_reaction(0, 40, "ah", Some(10)).unwrap();
+        d.extend_reaction(0, 60);
+        assert_eq!(d.lines[0].out(), Some(40), "ne mord pas sur la phrase suivante");
+    }
+
+    #[test]
+    fn navigation_sees_every_track_loops_and_shots() {
+        let mut d = doc();
+        d.add_sign(2, 110, InOpen).unwrap();
+        d.add_loop(90).unwrap();
+        d.add_shot(105).unwrap();
+        assert_eq!(d.next_mark(0), Some((90, None)));
+        assert_eq!(d.next_mark(100), Some((105, None)));
+        assert_eq!(d.next_mark(105), Some((110, Some(2))));
+        assert_eq!(d.prev_mark(110), Some((105, None)));
+        assert_eq!(d.prev_mark(90), None);
+    }
+
+    #[test]
+    fn undo_redo() {
+        let mut d = doc();
+        let mut h = History::default();
+        let before = d.clone();
+        h.push(d.clone());
+        d.lines.clear();
+        assert!(h.undo(&mut d) && d == before);
+        assert!(h.redo(&mut d) && d.lines.is_empty());
+        assert!(!h.redo(&mut d));
+    }
+}

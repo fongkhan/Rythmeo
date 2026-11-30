@@ -1,0 +1,459 @@
+//! Ouverture, enregistrement, imports, exports, sauvegarde automatique.
+
+use crate::app::App;
+use crate::command::Cmd;
+use crate::dialogs::Dialog;
+use crate::settings::{autosave_dir, proxy_dir};
+use rythmeo_core::{detx, det, export, Document};
+use rythmeo_media::probe::{self, MediaInfo};
+use rythmeo_media::source;
+use rythmeo_media::video::VideoPlayer;
+use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// Extensions proposées dans les boîtes d'ouverture ; tout autre fichier lisible par FFmpeg convient aussi.
+const VIDEO: &[&str] = &[
+    "mov", "mp4", "m4v", "avi", "mkv", "webm", "mpg", "mpeg", "mpe", "m2v", "m1v", "vob", "ts", "m2ts", "mts", "tp", "wmv", "asf",
+    "flv", "f4v", "3gp", "3g2", "ogv", "ogm", "dv", "dif", "mxf", "gxf", "lxf", "rm", "rmvb", "divx", "nut", "ivf", "y4m", "h264", "264",
+    "avc", "hevc", "h265", "265", "av1", "obu", "gif", "apng", "qt", "mod", "tod", "wtv", "dvr-ms", "mjpg", "mjpeg", "bik", "swf",
+];
+const AUDIO: &[&str] = &[
+    "wav", "bwf", "w64", "rf64", "aif", "aiff", "aifc", "caf", "mp3", "mp2", "mpa", "m4a", "m4b", "aac", "ac3", "eac3", "ec3", "dts",
+    "thd", "flac", "alac", "ogg", "oga", "opus", "spx", "wma", "mka", "wv", "ape", "tta", "tak", "au", "snd", "amr", "ra", "voc", "dsf", "dff", "mpc",
+];
+
+pub const VERSION: &str = concat!("rythmeo-", env!("CARGO_PKG_VERSION"));
+
+pub fn read_document(path: &Path) -> Result<Document, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Impossible d'ouvrir le fichier « {} » : {e}", path.display()))?;
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("det")) {
+        return det::load(&bytes).map_err(|e| e.to_string());
+    }
+    let text = detx::decode(&bytes);
+    detx::load(&text, None).map_err(|e| format!("Le fichier n'est pas valide : {e}"))
+}
+
+/// Retrouve un média : chemin exact, puis même nom à côté du DetX, puis dernier dossier vidéo.
+fn locate(media: &str, dir: Option<&Path>, video_dir: Option<&Path>) -> Option<PathBuf> {
+    let p = PathBuf::from(media);
+    if p.is_file() {
+        return Some(p);
+    }
+    let name = media.rsplit(['\\', '/']).next().filter(|n| !n.is_empty())?;
+    [dir, video_dir].into_iter().flatten().map(|d| d.join(name)).find(|p| p.is_file())
+}
+
+/// Écrit d'abord à côté puis remplace, pour ne jamais laisser un fichier à moitié écrit.
+fn write_atomic(path: &Path, data: &str) -> Result<(), String> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, data).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Impossible d'enregistrer « {} » : {e}", path.display())
+    })
+}
+
+pub fn ask(text: &str) -> bool {
+    MessageDialog::new().set_title("Rythmeo").set_description(text).set_buttons(MessageButtons::YesNo).show() == MessageDialogResult::Yes
+}
+
+pub fn warn(text: &str) {
+    MessageDialog::new().set_title("Rythmeo").set_level(MessageLevel::Warning).set_description(text).show();
+}
+
+impl App {
+    /// Propose d'enregistrer. Faux si l'utilisateur annule.
+    pub fn confirm_discard(&mut self) -> bool {
+        self.leave_edit();
+        if !self.dirty {
+            return true;
+        }
+        match MessageDialog::new().set_title("Rythmeo").set_description("Enregistrer les modifications ?").set_buttons(MessageButtons::YesNoCancel).show() {
+            MessageDialogResult::Yes => {
+                self.save(false);
+                !self.dirty
+            }
+            MessageDialogResult::No => true,
+            _ => false,
+        }
+    }
+
+    fn reset(&mut self, doc: Document, path: Option<PathBuf>) {
+        self.stop();
+        self.doc = doc;
+        self.path = path;
+        self.history.clear();
+        self.dirty = false;
+        self.video = None;
+        self.vi = false;
+        self.refresh_audio();
+        self.track = self.doc.header.last_track;
+        self.transport.seek(self.doc.header.last_frame as f64);
+        self.last_autosave = std::time::Instant::now();
+    }
+
+    pub fn new_document(&mut self) {
+        if self.confirm_discard() {
+            self.reset(Document::new(), None);
+        }
+    }
+
+    pub fn open_dialog(&mut self) {
+        if !self.confirm_discard() {
+            return;
+        }
+        let mut d = FileDialog::new().add_filter("Fichier DetX", &["detx", "det"]).add_filter("Tous les fichiers", &["*"]);
+        if let Some(p) = &self.settings.last_dir {
+            d = d.set_directory(p);
+        }
+        if let Some(p) = d.pick_file() {
+            self.open_path(&p);
+        }
+    }
+
+    pub fn open_backup(&mut self) {
+        if !self.confirm_discard() {
+            return;
+        }
+        let d = FileDialog::new().add_filter("Sauvegarde automatique", &["bak"]).set_directory(autosave_dir());
+        if let Some(p) = d.pick_file() {
+            self.open_path(&p);
+        }
+    }
+
+    pub fn open_path(&mut self, path: &Path) {
+        let mut source = path.to_path_buf();
+        if !path.extension().is_some_and(|e| e == "bak") {
+            if let Some(b) = newer_backup(path) {
+                if ask("Un fichier plus récent a été enregistré automatiquement lors d'une précédente session. Voulez-vous l'ouvrir ?") {
+                    source = b;
+                }
+            }
+        }
+        match read_document(&source) {
+            Err(e) => {
+                warn(&e);
+                self.settings.recent.retain(|r| r != path);
+            }
+            Ok(doc) => {
+                let is_detx = source.extension().is_some_and(|e| e.eq_ignore_ascii_case("detx"));
+                // Sauvegardes et .det s'ouvrent comme des documents sans nom.
+                self.reset(doc, is_detx.then(|| source.clone()));
+                self.dirty = !is_detx;
+                if is_detx {
+                    self.settings.add_recent(source.clone());
+                }
+                self.settings.last_dir = path.parent().map(Path::to_path_buf);
+                self.settings.save();
+                if std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
+                    self.say("Le fichier est protégé en écriture : enregistrez-le sous un autre nom.");
+                }
+                self.load_linked_video(path.parent());
+            }
+        }
+    }
+
+    fn load_linked_video(&mut self, dir: Option<&Path>) {
+        let v = self.doc.header.video.clone();
+        if v.is_empty() {
+            return;
+        }
+        match locate(&v, dir, self.settings.video_dir.as_deref()) {
+            Some(p) => self.set_video(&p, false),
+            None => {
+                if ask(&format!("Impossible d'ouvrir la séquence « {v} » associée à ce fichier. Voulez-vous la chercher vous-même ?")) {
+                    self.open_video();
+                }
+            }
+        }
+    }
+
+    pub fn open_video(&mut self) {
+        let mut d = FileDialog::new()
+            .add_filter("Vidéo et son", &[VIDEO, AUDIO].concat())
+            .add_filter("Vidéo", VIDEO)
+            .add_filter("Son", AUDIO)
+            .add_filter("Tous les fichiers", &["*"]);
+        if let Some(p) = &self.settings.video_dir {
+            d = d.set_directory(p);
+        }
+        if let Some(p) = d.pick_file() {
+            self.settings.video_dir = p.parent().map(Path::to_path_buf);
+            self.set_video(&p, true);
+        }
+    }
+
+    /// `adopt` : l'utilisateur choisit ce média, le document est modifié en conséquence.
+    pub fn set_video(&mut self, path: &Path, adopt: bool) {
+        self.stop();
+        let info = match probe::probe_video(path) {
+            Ok(i) => i,
+            // Pas d'image : un fichier audio devient le son du projet.
+            Err(_) if probe::has_audio(path) => return self.set_audio(path),
+            Err(e) => return warn(&e),
+        };
+        let proxy = source::proxy_path(&proxy_dir(), path);
+        if proxy.is_file() {
+            source::touch(&proxy);
+            return self.show_video(path, &proxy, &info, adopt);
+        }
+        match source::plan(path, &info) {
+            source::Plan::Direct => self.show_video(path, path, &info, adopt),
+            source::Plan::Proxy(why) => self.start_proxy(path, adopt, why),
+        }
+    }
+
+    /// Prépare une copie de travail, puis l'ouvre (voir la boîte « Préparation de la vidéo »).
+    pub fn start_proxy(&mut self, path: &Path, adopt: bool, why: &'static str) {
+        self.stop();
+        let start = probe::probe_video(path).and_then(|i| Ok((source::prepare(path, &i, &source::proxy_path(&proxy_dir(), path))?, i)));
+        match start {
+            Err(e) => warn(&e),
+            Ok((job, info)) => {
+                self.proxy_job = Some(job);
+                self.dialog = Some(Dialog::Preparing { path: path.to_path_buf(), adopt, why, done: 0.0, total: info.duration });
+            }
+        }
+    }
+
+    /// Ouvre `file` (le média ou sa copie de travail) comme image du document.
+    pub fn show_video(&mut self, path: &Path, file: &Path, info: &MediaInfo, adopt: bool) {
+        let read = if file == path { Ok(info.clone()) } else { probe::probe_video(file) };
+        let height = if self.settings.high_quality { 1080 } else { 540 };
+        let opened = read.and_then(|mut i| {
+            // La copie ne garde pas forcément le timecode ni les noms de pistes.
+            i.timecode = info.timecode.clone();
+            i.audio_tracks = info.audio_tracks.clone();
+            VideoPlayer::with_info(file, i, height, self.deinterlace)
+        });
+        match opened {
+            Err(e) => warn(&e),
+            Ok(mut v) => {
+                v.source = path.to_path_buf();
+                let empty = self.doc.lines.is_empty() && self.doc.loops.is_empty() && self.doc.shots.is_empty();
+                if adopt {
+                    let before = self.doc.clone();
+                    self.doc.header.video = path.display().to_string();
+                    if empty {
+                        // Le timecode inscrit dans la vidéo devient le timestamp du document.
+                        self.doc.header.timestamp = v.info.start_frame(self.doc.rate);
+                        self.transport.seek(self.doc.header.timestamp as f64);
+                    }
+                    if self.doc != before {
+                        self.history.push(before);
+                        self.dirty = true;
+                    }
+                }
+                self.audio_track = 0;
+                self.video = Some(v);
+                self.refresh_audio();
+            }
+        }
+    }
+
+    /// Relance le décodeur vidéo après un changement d'option.
+    pub fn reload_video(&mut self) {
+        if let Some(p) = self.video.as_ref().map(|v| v.source.clone()) {
+            self.set_video(&p, false);
+        }
+    }
+
+    pub fn open_audio(&mut self) {
+        // Le son d'une vidéo convient aussi.
+        let d = FileDialog::new().add_filter("Son", AUDIO).add_filter("Vidéo", VIDEO).add_filter("Tous les fichiers", &["*"]);
+        if let Some(p) = d.pick_file() {
+            if probe::has_audio(&p) {
+                self.set_audio(&p);
+            } else {
+                warn("Impossible d'ouvrir le fichier audio associé.");
+            }
+        }
+    }
+
+    fn set_audio(&mut self, path: &Path) {
+        self.edit(|d| {
+            d.header.audio = path.display().to_string();
+            Ok(())
+        });
+        self.vi = true;
+        self.refresh_audio();
+        self.say(format!("Son associé : {}", path.display()));
+    }
+
+    /// Met à jour le fichier audio VI et sa référence temporelle.
+    pub fn refresh_audio(&mut self) {
+        let a = self.doc.header.audio.clone();
+        let dir = self.path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf));
+        self.audio_file = (!a.is_empty()).then(|| locate(&a, dir.as_deref(), self.settings.video_dir.as_deref())).flatten();
+        self.audio_ref = self.audio_file.as_deref().and_then(rythmeo_media::bwf::time_reference);
+        if !a.is_empty() && self.audio_file.is_none() {
+            self.say(format!("Fichier audio introuvable : {a}"));
+        }
+        if self.audio_file.is_none() {
+            self.vi = false;
+        }
+    }
+
+    pub fn save(&mut self, save_as: bool) {
+        self.leave_edit();
+        let path = match self.path.clone().filter(|_| !save_as) {
+            Some(p) => Some(p),
+            None => self.save_dialog(""),
+        };
+        let Some(path) = path else { return };
+        self.doc.header.last_frame = self.transport.frame();
+        self.doc.header.last_track = self.track;
+        match write_atomic(&path, &detx::store(&self.doc, VERSION)) {
+            Ok(()) => {
+                self.dirty = false;
+                self.settings.add_recent(path.clone());
+                self.settings.last_dir = path.parent().map(Path::to_path_buf);
+                self.settings.save();
+                self.say(format!("Enregistré : {}", path.display()));
+                self.path = Some(path);
+            }
+            Err(e) => warn(&e),
+        }
+    }
+
+    pub fn save_copy(&mut self) {
+        self.leave_edit();
+        let prefix = if self.settings.prefix_copies { "Copie de " } else { "" };
+        if let Some(p) = self.save_dialog(prefix) {
+            match write_atomic(&p, &detx::store(&self.doc, VERSION)) {
+                Ok(()) => self.say(format!("Copie enregistrée : {}", p.display())),
+                Err(e) => warn(&e),
+            }
+        }
+    }
+
+    pub fn stem(&self) -> String {
+        self.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned())
+            .or_else(|| Some(self.doc.header.title.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_")).filter(|s| !s.is_empty()))
+            .unwrap_or_else(|| "Sans titre".into())
+    }
+
+    fn save_dialog(&self, prefix: &str) -> Option<PathBuf> {
+        let mut d = FileDialog::new().add_filter("Fichier DetX", &["detx"]).set_file_name(format!("{prefix}{}.detx", self.stem()));
+        if let Some(p) = &self.settings.last_dir {
+            d = d.set_directory(p);
+        }
+        d.save_file()
+    }
+
+    pub fn autosave(&mut self) {
+        let due = std::time::Duration::from_secs(self.settings.autosave_minutes.max(1) as u64 * 60);
+        if !self.settings.autosave || !self.dirty || self.last_autosave.elapsed() < due {
+            return;
+        }
+        self.last_autosave = std::time::Instant::now();
+        let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+        let stamp = now.format(time::macros::format_description!("[year]-[month]-[day] [hour]h[minute]")).unwrap_or_default();
+        let dir = autosave_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let mut doc = self.doc.clone();
+        doc.header.last_frame = self.transport.frame();
+        if let Err(e) = write_atomic(&dir.join(format!("{} {stamp}.detx.bak", self.stem())), &detx::store(&doc, VERSION)) {
+            self.say(format!("Échec de la sauvegarde automatique : {e}"));
+        }
+    }
+
+    pub fn import_detection(&mut self) {
+        let Some(p) = FileDialog::new().add_filter("Fichier DetX", &["detx", "det"]).pick_file() else { return };
+        match read_document(&p) {
+            Err(e) => warn(&e),
+            Ok(o) => {
+                if let Some((added, skipped)) = self.edit(|d| Ok(d.import_detection(o))) {
+                    self.say(match skipped {
+                        0 => format!("{added} phrases importées."),
+                        n => format!("{added} phrases importées, {n} ignorées faute de piste libre."),
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn export_script(&mut self, opt: &export::ScriptOptions) {
+        let suffix = match (opt.script != export::ScriptKind::None, opt.crosstab) {
+            (true, true) => "CROISILLE ET SCRIPT",
+            (true, false) => "SCRIPT",
+            (false, true) => "CROISILLE",
+            _ => "ROLES",
+        };
+        let rtf = export::script_rtf(&self.doc, opt, &format!("Rythmeo {VERSION}"));
+        self.export(suffix, "Fichier RTF", "rtf", move |_| rtf);
+    }
+
+    pub fn export_subtitles(&mut self) {
+        let (txt, srt) = (export::subtitles_txt(&self.doc), export::subtitles_srt(&self.doc));
+        self.export("SOUS-TITRE", "Sous-titres", "txt,srt", move |p| if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("srt")) { srt } else { txt });
+    }
+
+    fn export(&mut self, suffix: &str, filter: &str, exts: &str, content: impl FnOnce(&Path) -> String) {
+        let exts: Vec<&str> = exts.split(',').collect();
+        let mut d = FileDialog::new().set_file_name(format!("{} - {suffix}.{}", self.stem(), exts[0]));
+        for e in &exts {
+            d = d.add_filter(format!("{filter} (*.{e})"), &[*e]);
+        }
+        if let Some(p) = &self.settings.export_dir {
+            d = d.set_directory(p);
+        }
+        let Some(p) = d.save_file() else { return };
+        self.settings.export_dir = p.parent().map(Path::to_path_buf);
+        self.settings.save();
+        match write_atomic(&p, &content(&p)) {
+            Err(e) => warn(&e),
+            Ok(()) => {
+                if ask("Le fichier a été exporté. Voulez-vous l'ouvrir maintenant ?") {
+                    let _ = open::that(&p);
+                }
+            }
+        }
+    }
+
+    pub fn dropped(&mut self, path: &Path) {
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        match ext.as_str() {
+            "detx" | "det" | "bak" => {
+                if self.confirm_discard() {
+                    self.open_path(path);
+                }
+            }
+            _ => self.set_video(path, true),
+        }
+    }
+
+    pub fn recent_menu(&self, ui: &mut eframe::egui::Ui, out: &mut Vec<Cmd>) {
+        if self.settings.recent.is_empty() {
+            ui.weak("Aucun");
+        }
+        for p in &self.settings.recent {
+            if ui.button(p.display().to_string()).clicked() {
+                out.push(Cmd::OpenPath(p.clone()));
+                ui.close_menu();
+            }
+        }
+    }
+}
+
+/// Sauvegarde automatique plus récente que le fichier.
+fn newer_backup(path: &Path) -> Option<PathBuf> {
+    let saved = std::fs::metadata(path).ok()?.modified().ok()?;
+    let prefix = format!("{} ", path.file_stem()?.to_string_lossy());
+    let mut best: Option<(SystemTime, PathBuf)> = None;
+    for e in std::fs::read_dir(autosave_dir()).ok()?.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        // « nom AAAA-MM-JJ HHhMM.detx.bak » : la suite du nom doit être exactement l'horodatage.
+        let Some(rest) = name.strip_prefix(&prefix).and_then(|r| r.strip_suffix(".detx.bak")) else { continue };
+        if rest.chars().count() != 16 || !rest.starts_with(|c: char| c.is_ascii_digit()) {
+            continue;
+        }
+        let Some(t) = e.metadata().ok().and_then(|m| m.modified().ok()) else { continue };
+        if t > saved && best.as_ref().is_none_or(|b| t > b.0) {
+            best = Some((t, e.path()));
+        }
+    }
+    best.map(|b| b.1)
+}
