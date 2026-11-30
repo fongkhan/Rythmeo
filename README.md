@@ -58,7 +58,7 @@ bash installer/macos.sh
 ```
 
 L'action GitHub `build.yml` (dépôts publics seulement) lance les tests avec le FFmpeg livré, construit le setup et l'essaie (`installer/test.ps1`).
-Pousser une étiquette `v0.4.0` (égale à la version de `Cargo.toml`) prépare une version en brouillon, à relire puis à publier.
+Pousser une étiquette `v0.5.0` (égale à la version de `Cargo.toml`) prépare une version en brouillon, à relire puis à publier.
 Les idées à venir sont dans [docs/pistes.md](docs/pistes.md).
 
 ## Associer les fichiers `.detx`

@@ -41,7 +41,6 @@ Classées par intérêt pour le travail de doublage, avec une idée de l'effort 
 |---|---|---|
 | Signature du setup | Plus d'avertissement SmartScreen | S, payant |
 | Interface en anglais | Toucher d'autres studios | M |
-| Mise à jour proposée dans l'application | Après accord de l'utilisateur seulement | S |
 | Accessibilité | Lecteur d'écran sur la bande et la liste des phrases | M |
 | Décodage matériel | Copies de travail et 4K plus rapides | M |
 | Compensation de la latence de la carte son | Calage au plus juste avec une carte lente ou Bluetooth | S |
@@ -55,5 +54,4 @@ Classées par intérêt pour le travail de doublage, avec une idée de l'effort 
 | Android | Interface annoncée par eframe, cœur réutilisable | Boîtes de fichiers absentes (rfd), FFmpeg lancé comme programme séparé, aucune commande tactile | L |
 | iOS, iPadOS | Cœur réutilisable | Interface non prévue par eframe, lancer un programme séparé est interdit, GPL et App Store difficiles à concilier | L |
 
-Pour un comédien sur tablette, une page web servie par Rythmeo sur le réseau local (bande et image, en lecture seule)
-couvrirait Android et iPad sans application ni magasin.
+Sur Android et iPad, la page pour tablettes (Affichage > Tablettes) tient lieu d'application, en lecture seule.
