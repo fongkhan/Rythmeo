@@ -13,8 +13,8 @@ pub enum Cmd {
     DetectShots, Verify, Shift, Prefs,
     PlayPause, PlayLoop, Play(f64), Stop, Step(i64), Sign1(i8), Line(i8), RoleLine(i8), LoopStep(i8),
     Timestamp, Goto, Mark, DeleteMark, GotoFrame(i64),
-    ToggleText, ToggleGrid, ToggleWave, Fullscreen, Zoom(f32), Deinterlace, HighQuality, ControlScreen, ActorScreen(Option<usize>), ActorOff, ActorAtStart, ActorImage, ActorRole(Option<String>), ActorZoom(f32),
-    SwapAudio, Volume(f32), Mute, Shortcuts, About, FindNext, AudioTrack(usize), OptimizeVideo, ClearCache, Notes, Website, Updates,
+    ToggleText, ToggleGrid, ToggleWave, Fullscreen, Zoom(f32), Deinterlace, HighQuality, ControlScreen, Tablets, ActorScreen(Option<usize>), ActorOff, ActorAtStart, ActorImage, ActorRole(Option<String>), ActorZoom(f32),
+    SwapAudio, Volume(f32), Mute, Shortcuts, About, FindNext, AudioTrack(usize), OptimizeVideo, ClearCache, Notes, Website, Updates, CheckUpdates,
     Reaction(char),
 }
 

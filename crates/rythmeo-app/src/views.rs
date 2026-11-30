@@ -169,6 +169,7 @@ impl App {
                 ui.separator();
                 check(ui, o, self.control_screen, "Écran de contrôle", "", Cmd::ControlScreen);
                 ui.menu_button("Écran comédien", |ui| self.actor_menu(ui, o));
+                check(ui, o, self.remote.is_some(), "Tablettes…", "", Cmd::Tablets);
             });
             ui.menu_button("Audio", |ui| {
                 ui.set_min_width(240.0);
@@ -188,6 +189,7 @@ impl App {
                 item(ui, o, "Raccourcis clavier", "F1", Cmd::Shortcuts);
                 item(ui, o, "Page web", "", Cmd::Website);
                 item(ui, o, "Voir les nouvelles versions", "", Cmd::Updates);
+                item(ui, o, "Rechercher une mise à jour…", "", Cmd::CheckUpdates);
                 item(ui, o, "Notes de version", "", Cmd::Notes);
                 item(ui, o, "À propos de Rythmeo", "", Cmd::About);
             });

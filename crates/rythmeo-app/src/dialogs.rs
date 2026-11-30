@@ -2,7 +2,7 @@
 
 use crate::app::App;
 use crate::command::HELP;
-use crate::files;
+use crate::{files, updates};
 use crate::settings::Settings;
 use base64::Engine;
 use rythmeo_core::export::{RoleList, ScriptKind, ScriptOptions};
@@ -44,6 +44,10 @@ pub enum Dialog {
     Shortcuts,
     Notes,
     About,
+    /// Nouvelle version proposée.
+    Update { release: updates::Release, download: Option<updates::Download>, error: String },
+    /// Page pour les tablettes : adresse choisie.
+    Tablets { address: usize, error: String },
 }
 
 impl Dialog {
@@ -104,6 +108,8 @@ impl Dialog {
             Dialog::Shortcuts => "Raccourcis clavier",
             Dialog::Notes => "Notes de version",
             Dialog::About => "À propos de Rythmeo",
+            Dialog::Tablets { .. } => "Tablettes",
+            Dialog::Update { .. } => "Mise à jour",
         }
     }
 }
@@ -133,6 +139,28 @@ fn buttons(ui: &mut Ui, ok: &str, enter: bool) -> Answer {
         }
     });
     a
+}
+
+fn host(url: &str) -> &str {
+    url.trim_start_matches("http://").split(['/', ':']).next().unwrap_or(url)
+}
+
+/// Code QR noir sur blanc, marge comprise.
+fn qr(ui: &mut Ui, text: &str, size: f32) {
+    let Ok(code) = qrcode::QrCode::new(text) else { return };
+    let w = code.width();
+    // Modules d'un nombre entier de pixels : des bords flous gêneraient la lecture.
+    let k = ui.ctx().pixels_per_point();
+    let m = (size * k / (w + 8) as f32).floor().max(1.0) / k;
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(m * (w + 8) as f32), Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 0.0, Color32::WHITE);
+    let min = rect.center() - Vec2::splat(m * w as f32 / 2.0);
+    let min = egui::Pos2::new((min.x * k).round() / k, (min.y * k).round() / k);
+    for (i, _) in code.to_colors().into_iter().enumerate().filter(|c| c.1 == qrcode::Color::Dark) {
+        let at = min + Vec2::new((i % w) as f32 * m, (i / w) as f32 * m);
+        p.rect_filled(Rect::from_min_size(at, Vec2::splat(m)), 0.0, Color32::BLACK);
+    }
 }
 
 fn close_button(ui: &mut Ui) -> Answer {
@@ -420,7 +448,7 @@ impl App {
                 self.settings.save();
                 None
             }
-            Dialog::Bookmarks | Dialog::Verify(_) | Dialog::Shortcuts | Dialog::Notes | Dialog::About => None,
+            Dialog::Bookmarks | Dialog::Verify(_) | Dialog::Shortcuts | Dialog::Notes | Dialog::About | Dialog::Tablets { .. } | Dialog::Update { .. } => None,
         }
     }
 
@@ -910,6 +938,9 @@ impl App {
                     ui.strong("Fichiers .detx dans Windows");
                     self.association_ui(ui);
                 }
+                ui.add_space(6.0);
+                ui.strong("Mises à jour");
+                ui.checkbox(&mut s.check_updates, "Chercher une nouvelle version au lancement (une fois par jour, sur GitHub)");
                 buttons(ui, "OK", false)
             }
             Dialog::Verify(list) => {
@@ -997,6 +1028,14 @@ impl App {
                 });
                 Answer::None
             }
+            Dialog::Update { release, download, error } => {
+                ui.set_max_width(480.0);
+                self.update_dialog(ui, release, download, error)
+            }
+            Dialog::Tablets { address, error } => {
+                ui.set_max_width(460.0);
+                self.tablets(ui, address, error)
+            }
             Dialog::About => {
                 ui.heading("Rythmeo");
                 ui.label(format!("Réécriture en Rust, version {}", env!("CARGO_PKG_VERSION")));
@@ -1010,6 +1049,142 @@ Texte complet : fichier LICENSE.txt du dossier d'installation.");
                 close_button(ui)
             }
         }
+    }
+
+    fn update_dialog(&mut self, ui: &mut Ui, release: &updates::Release, download: &mut Option<updates::Download>, error: &mut String) -> Answer {
+        ui.heading(format!("Rythmeo {} est disponible", release.version));
+        ui.weak(format!("Version installée : {}", updates::CURRENT));
+        ui.add_space(6.0);
+        if !release.notes.is_empty() {
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                ui.set_min_width(440.0);
+                ui.label(&release.notes);
+            });
+        }
+        ui.add_space(6.0);
+        let setup = release.setup.as_ref().filter(|_| updates::can_install());
+        if let (Some(d), Some(asset)) = (download.as_mut(), setup) {
+            ui.add(egui::ProgressBar::new(d.progress()).text(format!("Téléchargement : {:.0} Mo sur {:.0}", d.progress() * asset.size as f32 / 1e6, asset.size as f32 / 1e6)));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            if let Some(r) = d.poll() {
+                match r.and_then(|p| self.install_update(&p, asset)) {
+                    Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                    Err(e) => *error = e,
+                }
+                *download = None;
+            }
+        }
+        if !error.is_empty() {
+            ui.colored_label(ui.visuals().error_fg_color, error.as_str());
+        }
+        ui.separator();
+        let mut a = Answer::None;
+        ui.horizontal(|ui| {
+            if download.is_some() {
+                if ui.button("Annuler").clicked() {
+                    *download = None;
+                }
+                return;
+            }
+            match setup {
+                Some(asset) => {
+                    if ui.button("Télécharger et installer").clicked() {
+                        error.clear();
+                        match updates::Download::start(asset) {
+                            Ok(d) => *download = Some(d),
+                            Err(e) => *error = e,
+                        }
+                    }
+                }
+                None => {
+                    if ui.button("Ouvrir la page de téléchargement").clicked() {
+                        let _ = open::that(release.page());
+                        a = Answer::Cancel;
+                    }
+                }
+            }
+            if ui.button("Plus tard").clicked() {
+                a = Answer::Cancel;
+            }
+            if ui.button("Ignorer cette version").clicked() {
+                self.settings.skip_version = Some(release.version.clone());
+                self.settings.save();
+                a = Answer::Cancel;
+            }
+        });
+        if setup.is_some() {
+            ui.weak("Rythmeo se ferme pendant l'installation, puis se rouvre.");
+        }
+        a
+    }
+
+    fn tablets(&mut self, ui: &mut Ui, address: &mut usize, error: &mut String) -> Answer {
+        let Some(r) = &self.remote else {
+            ui.label("Affiche la bande et l'image, en lecture seule, dans le navigateur d'une tablette ou d'un téléphone relié au même réseau (Wi-Fi ou câble).");
+            ui.add_space(4.0);
+            ui.weak("Rien ne passe par Internet. Le partage s'arrête avec Rythmeo, ou ici. La liaison n'est pas chiffrée : à réserver à un réseau de confiance.");
+            if cfg!(windows) {
+                ui.weak("Windows peut demander d'autoriser Rythmeo sur les réseaux privés : sans cet accord, les tablettes ne pourront pas se connecter.");
+            }
+            ui.add_space(8.0);
+            if ui.button("Partager sur le réseau local").clicked() {
+                match crate::remote::Server::start(&self.doc) {
+                    Ok(s) => {
+                        self.remote = Some(s);
+                        error.clear();
+                    }
+                    Err(e) => *error = format!("Le partage n'a pas pu démarrer : {e}"),
+                }
+            }
+            if !error.is_empty() {
+                ui.colored_label(ui.visuals().error_fg_color, error.as_str());
+            }
+            return close_button(ui);
+        };
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        // Interroger le système à chaque image serait inutile.
+        let id = egui::Id::new("adresses");
+        let now = ui.input(|i| i.time);
+        let cached = ui.data(|d| d.get_temp::<(f64, Vec<String>)>(id)).filter(|c| now - c.0 < 2.0 && !c.1.is_empty());
+        let list = cached.unwrap_or_else(|| {
+            let v = (now, r.addresses());
+            ui.data_mut(|d| d.insert_temp(id, v.clone()));
+            v
+        }).1;
+        let n = r.viewers();
+        if list.is_empty() {
+            ui.label("Cet ordinateur n'est relié à aucun réseau local.");
+        } else {
+            *address = (*address).min(list.len() - 1);
+            ui.label("Scannez ce code avec la tablette, ou tapez l'adresse dans son navigateur :");
+            ui.add_space(6.0);
+            ui.vertical_centered(|ui| qr(ui, &list[*address], 250.0));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.monospace(&list[*address]);
+                if ui.button("Copier").clicked() {
+                    ui.ctx().copy_text(list[*address].clone());
+                }
+            });
+            if list.len() > 1 {
+                egui::ComboBox::from_label("Réseau, si la tablette ne trouve pas la page").selected_text(host(&list[*address])).show_ui(ui, |ui| {
+                    for (i, a) in list.iter().enumerate() {
+                        ui.selectable_value(address, i, host(a));
+                    }
+                });
+            }
+        }
+        ui.add_space(6.0);
+        ui.label(match n {
+            0 => "Aucune tablette connectée.".to_string(),
+            1 => "1 tablette connectée.".to_string(),
+            n => format!("{n} tablettes connectées."),
+        });
+        ui.weak("Désactivez la mise en veille de la tablette pendant l'enregistrement.");
+        if ui.button("Arrêter le partage").clicked() {
+            self.remote = None;
+        }
+        close_button(ui)
     }
 
     #[cfg(windows)]

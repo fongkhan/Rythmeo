@@ -70,6 +70,8 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\rythmeo.exe"; Tasks: desktopi
 [Run]
 Filename: "{app}\rythmeo.exe"; Parameters: "--associer"; Tasks: associate; Flags: runasoriginaluser
 Filename: "{app}\rythmeo.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; Mise à jour lancée depuis Rythmeo : il se rouvre, sans droits particuliers.
+Filename: "{app}\rythmeo.exe"; Check: Relaunch; Flags: nowait runasoriginaluser skipifnotsilent
 
 [UninstallRun]
 ; Ne retire l'association que si elle désigne cet exécutable.
@@ -79,3 +81,9 @@ Filename: "{app}\rythmeo.exe"; Parameters: "--dissocier"; RunOnceId: "dissocier"
 ; Les copies de travail se refont ; les préférences et sauvegardes automatiques restent.
 Type: filesandordirs; Name: "{localappdata}\Rythmeo\Videos"
 Type: dirifempty; Name: "{localappdata}\Rythmeo"
+
+[Code]
+function Relaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:RELANCER|0}') = '1';
+end;

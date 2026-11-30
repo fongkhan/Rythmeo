@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="icon" href="data:,">
+<title>Rythmeo</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; color: #ddd; font: 16px system-ui, sans-serif; touch-action: manipulation; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #bar { position: fixed; top: 0; left: 0; right: 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    padding: calc(8px + env(safe-area-inset-top)) calc(8px + env(safe-area-inset-right)) 8px calc(8px + env(safe-area-inset-left)); background: rgba(20, 22, 26, .92); }
+  #bar[hidden] { display: none; }
+  button, select { font: inherit; color: #eee; background: #30353d; border: 1px solid #505762; border-radius: 8px; min-height: 44px; min-width: 44px; padding: 0 14px; }
+  button[aria-pressed=true] { background: #2f5fa8; border-color: #6f9fe8; }
+  select { max-width: 45vw; }
+  #note { position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); max-width: 90%; padding: 8px 14px; border-radius: 8px; background: rgba(120, 40, 30, .95); color: #fff; text-align: center; }
+  #note[hidden] { display: none; }
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Bande rythmo"></canvas>
+<div id="bar">
+  <button id="smaller" aria-label="Réduire la bande">A−</button>
+  <button id="bigger" aria-label="Agrandir la bande">A+</button>
+  <button id="image" aria-pressed="true">Image</button>
+  <select id="role" aria-label="Rôle mis en avant"></select>
+  <button id="full">Plein écran</button>
+  <button id="hide">Masquer</button>
+</div>
+<div id="note" hidden></div>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const canvas = $('c'), g = canvas.getContext('2d', { alpha: false });
+const TRACKS = 4, SYNC = 0.25, FONT = 'system-ui, sans-serif';
+
+// Réglages de cette tablette.
+const prefs = Object.assign({ zoom: 1.6, image: true, role: '' }, (() => {
+  try { return JSON.parse(localStorage.getItem('rythmeo') || '{}'); } catch (e) { return {}; }
+})());
+function save() { try { localStorage.setItem('rythmeo', JSON.stringify(prefs)); } catch (e) { /* navigation privée */ } }
+
+let doc = null, docRev = 0, wantedRev = 0, loading = false;
+let state = null;          // dernière nouvelle du serveur
+let offset = null;         // heure du serveur − heure locale, en ms
+let pictures = [];         // images reçues, par ordre d'arrivée
+let lastNews = 0, ended = false;
+
+// ---- Horloge : la mesure au trajet le plus court est la plus juste.
+let best = Infinity;
+async function syncClock() {
+  best = Infinity;
+  for (let i = 0; i < 6; i++) {
+    try {
+      const t0 = performance.now();
+      const r = await fetch('time', { cache: 'no-store' });
+      const server = parseFloat(await r.text());
+      const t1 = performance.now();
+      if (r.ok && t1 - t0 < best) { best = t1 - t0; offset = server - (t0 + t1) / 2; }
+    } catch (e) { /* on réessaiera */ }
+  }
+}
+
+function position() {
+  if (!state) return 0;
+  if (!state.speed) return state.pos;
+  const now = performance.now() + (offset === null ? state.now - state.received : offset);
+  return Math.max(0, state.pos + state.speed * (now - state.at) / 1000);
+}
+
+// ---- Nouvelles de la lecture
+function connect() {
+  const es = new EventSource('events');
+  es.onmessage = e => {
+    const s = JSON.parse(e.data);
+    s.received = performance.now();
+    if (offset !== null && Math.abs(s.now - s.received - offset) > 2000) { offset = null; syncClock(); }
+    state = s;
+    lastNews = performance.now();
+    ended = false;
+    wantedRev = s.doc;
+    if (wantedRev !== docRev) loadDoc();
+    if (!s.video) pictures = [];
+  };
+  es.addEventListener('end', () => { ended = true; });
+  es.onerror = () => { if (es.readyState === EventSource.CLOSED) setTimeout(connect, 2000); };
+}
+
+async function loadDoc() {
+  if (loading) return;
+  loading = true;
+  try {
+    const rev = wantedRev;
+    const r = await fetch('doc', { cache: 'no-store' });
+    if (r.ok) {
+      const d = await r.json();
+      d.byId = {};
+      for (const x of d.roles) d.byId[x.id] = x;
+      // Fin la plus tardive jusqu'à chaque phrase, pour ne parcourir que les phrases visibles.
+      let m = -Infinity;
+      for (const l of d.lines) { m = Math.max(m, l.open ? l.b + 2000 : l.b); l.m = m; }
+      doc = d;
+      docRev = rev;
+      document.title = (d.title || 'Rythmeo');
+      fillRoles();
+    }
+  } catch (e) { /* la prochaine nouvelle relancera */ }
+  loading = false;
+  if (wantedRev !== docRev) setTimeout(loadDoc, 300);
+}
+
+function fillRoles() {
+  const sel = $('role');
+  const list = [['', 'Tous les rôles'], ...doc.roles.map(r => [r.id, r.name]).sort((a, b) => a[1].localeCompare(b[1], 'fr'))];
+  const key = JSON.stringify(list);
+  if (sel.dataset.key === key) return;
+  sel.dataset.key = key;
+  sel.replaceChildren(...list.map(([v, t]) => { const o = document.createElement('option'); o.value = v; o.textContent = t; return o; }));
+  // Le rôle retenu n'existe pas dans ce projet : on ne l'oublie pas, mais rien n'est estompé.
+  sel.value = doc.byId[prefs.role] ? prefs.role : '';
+}
+
+// ---- Images, demandées l'une après l'autre : le débit s'adapte au réseau.
+async function pump() {
+  let after = 0;
+  for (;;) {
+    if (!prefs.image || !state || !state.video || document.hidden) { await sleep(300); continue; }
+    try {
+      const r = await fetch('image?after=' + after, { cache: 'no-store' });
+      if (r.status === 200) {
+        after = +r.headers.get('X-Id');
+        const frame = +r.headers.get('X-Frame');
+        const bmp = await picture(await r.blob());
+        pictures = pictures.filter(p => p.frame !== frame || drop(p));
+        pictures.push({ frame, bmp });
+        if (pictures.length > 24) drop(pictures.shift());
+      } else if (r.status !== 204) { await sleep(1000); }
+    } catch (e) { after = 0; await sleep(1000); }
+  }
+}
+function picture(blob) {
+  if (window.createImageBitmap) return createImageBitmap(blob);
+  return new Promise((ok, no) => {
+    const i = new Image(), u = URL.createObjectURL(blob);
+    i.onload = () => { URL.revokeObjectURL(u); ok(i); };
+    i.onerror = no;
+    i.src = u;
+  });
+}
+function drop(p) { if (p.bmp.close) p.bmp.close(); }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+let shown = null;
+function currentPicture(pos) {
+  const fps = doc ? doc.fps : 25;
+  // Les images arrivent en avance : on prend la dernière déjà échue.
+  let due = null;
+  for (const p of pictures) if (p.frame <= pos + 0.5 && p.frame > pos - fps && (!due || p.frame > due.frame)) due = p;
+  // Après un saut, la plus récente reçue vaut mieux que rien.
+  shown = due || (pictures.includes(shown) ? shown : pictures[pictures.length - 1]) || null;
+  if (!due && shown && !state.speed) shown = pictures[pictures.length - 1];
+  return shown;
+}
+
+// ---- Dessin
+const widths = new Map();
+function width(text, size) {
+  let w = widths.get(text);
+  if (w === undefined) {
+    if (widths.size > 4000) widths.clear();
+    g.font = '100px ' + FONT;
+    w = g.measureText(text).width / 100;
+    widths.set(text, w);
+  }
+  return w * size;
+}
+
+function timecode(f, fps) {
+  f = Math.max(0, Math.floor(f + 1e-6));
+  const p = n => String(n).padStart(2, '0');
+  const s = Math.floor(f / fps);
+  return p(Math.floor(s / 3600)) + ':' + p(Math.floor(s / 60) % 60) + ':' + p(s % 60) + ':' + p(f % fps);
+}
+
+function draw() {
+  requestAnimationFrame(draw);
+  const dpr = window.devicePixelRatio || 1, W = canvas.clientWidth, H = canvas.clientHeight;
+  if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+  }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = '#000';
+  g.fillRect(0, 0, W, H);
+  note();
+  if (!doc || !state) return;
+  const pos = position(), img = prefs.image && state.video;
+  const bandH = H * (img ? 0.36 : 0.6), top = img ? H - bandH : (H - bandH) / 2;
+  if (img) {
+    const p = currentPicture(pos);
+    if (p) {
+      const k = Math.min(W / p.bmp.width, top / p.bmp.height), w = p.bmp.width * k, h = p.bmp.height * k;
+      g.drawImage(p.bmp, (W - w) / 2, (top - h) / 2, w, h);
+    }
+  }
+  band(pos, W, top, bandH);
+  let info = timecode(pos, doc.fps), loop = null;
+  for (const l of doc.loops) if (l[0] <= pos) loop = l;
+  if (loop) info = 'Boucle ' + loop[1] + '    ' + info;
+  const size = Math.max(13, Math.min(30, H * 0.022));
+  g.font = size + 'px ui-monospace, monospace';
+  g.textAlign = 'right';
+  g.textBaseline = 'top';
+  const y = $('bar').hidden ? size * 0.6 : $('bar').offsetHeight + size * 0.4;
+  g.fillStyle = '#000';
+  g.fillText(info, W - size + 1.5, y + 1.5);
+  g.fillStyle = '#bebebe';
+  g.fillText(info, W - size, y);
+}
+
+function band(pos, W, top, H) {
+  const th = H / TRACKS, sync = W * SYNC, zoom = 6 * prefs.zoom * H / 290;
+  const X = f => sync + (f - pos) * zoom;
+  const f0 = pos - sync / zoom - 1, f1 = pos + (W - sync) / zoom + 1;
+  for (let t = 0; t < TRACKS; t++) {
+    g.fillStyle = t % 2 ? '#282c33' : '#22252b';
+    g.fillRect(0, top + t * th, W, th + 1);
+  }
+  g.save();
+  g.beginPath();
+  g.rect(0, top, W, H);
+  g.clip();
+  g.strokeStyle = '#ebebeb';
+  g.lineWidth = 1.5;
+  g.setLineDash([6, 5]);
+  for (const s of doc.shots) if (s >= f0 && s <= f1) { g.beginPath(); g.moveTo(X(s), top); g.lineTo(X(s), top + H); g.stroke(); }
+  g.setLineDash([]);
+  g.textAlign = 'left';
+  for (const [f, n] of doc.loops) {
+    if (f < f0 || f > f1) continue;
+    const x = X(f), m = top + H / 2;
+    g.strokeStyle = g.fillStyle = '#4682ff';
+    g.lineWidth = 3;
+    g.beginPath();
+    g.moveTo(x, top); g.lineTo(x, top + H);
+    g.moveTo(x - 8, m - 8); g.lineTo(x + 8, m + 8);
+    g.moveTo(x - 8, m + 8); g.lineTo(x + 8, m - 8);
+    g.stroke();
+    g.font = '13px ' + FONT;
+    g.textBaseline = 'top';
+    g.fillText('Boucle ' + n, x + 6, top + 2);
+  }
+  const focus = doc.byId[prefs.role] ? prefs.role : '';
+  // Première phrase dont la fin, ou celle d'une précédente, atteint l'écran.
+  let i = 0, j = doc.lines.length;
+  while (i < j) { const m = (i + j) >> 1; if (doc.lines[m].m < f0) i = m + 1; else j = m; }
+  const size = Math.max(11, th * 0.46);
+  for (; i < doc.lines.length && doc.lines[i].a <= f1; i++) {
+    const l = doc.lines[i];
+    if ((l.open ? l.b + 2000 : l.b) < f0) continue;
+    const role = doc.byId[l.r], color = role ? role.color : '#ebebeb';
+    const y = top + l.t * th, dim = focus && l.r !== focus ? 0.3 : 1;
+    const x0 = X(l.a), x1 = X(Math.max(l.b, l.a + 1)), b0 = y + th * 0.2, b1 = y + th * 0.82;
+    g.fillStyle = color;
+    g.globalAlpha = 0.14 * dim;
+    g.fillRect(x0, b0, x1 - x0, b1 - b0);
+    g.globalAlpha = dim;
+    g.font = Math.max(10, Math.min(28, th * 0.17)) + 'px ' + FONT;
+    g.textBaseline = 'top';
+    g.fillText((role ? role.name : '—') + (l.o ? ' (off)' : ''), x0 + 2, y + 1);
+    g.font = size + 'px ' + FONT;
+    g.textBaseline = 'middle';
+    for (const [text, a, b] of l.s) {
+      const n = width(text, size);
+      if (!(n > 0)) continue;
+      const x = X(a), w = b === null ? n : X(b) - x;
+      if (x + w < 0 || x > W || w <= 0) continue;
+      g.save();
+      g.translate(x, (b0 + b1) / 2);
+      g.scale(w / n, 1);
+      g.fillText(text, 0, 0);
+      g.restore();
+      if (l.o) { const u = (b0 + b1) / 2 + size * 0.5; g.fillRect(x, u, w, 1.5); }
+    }
+    g.globalAlpha = 1;
+  }
+  g.restore();
+  g.fillStyle = '#eb3c32';
+  g.fillRect(sync - 1, top, 2, H);
+}
+
+function note() {
+  const n = $('note');
+  let t = '';
+  if (ended) t = 'Le partage est arrêté dans Rythmeo.';
+  else if (!state) t = 'Connexion à Rythmeo…';
+  else if (performance.now() - lastNews > 3000) t = 'Connexion perdue : vérifiez le réseau et que Rythmeo est ouvert.';
+  n.hidden = !t;
+  if (n.textContent !== t) n.textContent = t;
+}
+
+// ---- Commandes
+$('smaller').onclick = () => { prefs.zoom = Math.max(0.5, prefs.zoom / 1.2); save(); };
+$('bigger').onclick = () => { prefs.zoom = Math.min(6, prefs.zoom * 1.2); save(); };
+$('image').onclick = () => { prefs.image = !prefs.image; $('image').setAttribute('aria-pressed', prefs.image); save(); };
+$('image').setAttribute('aria-pressed', prefs.image);
+$('role').onchange = e => { prefs.role = e.target.value; save(); };
+$('hide').onclick = () => { $('bar').hidden = true; };
+canvas.onclick = () => { $('bar').hidden = !$('bar').hidden; };
+const root = document.documentElement, enter = root.requestFullscreen || root.webkitRequestFullscreen;
+if (!enter) $('full').hidden = true;
+$('full').onclick = () => {
+  if (document.fullscreenElement || document.webkitFullscreenElement) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+  else { const p = enter.call(root); if (p && p.catch) p.catch(() => {}); }
+};
+document.addEventListener('visibilitychange', () => { if (!document.hidden) syncClock(); });
+
+syncClock();
+setInterval(syncClock, 20000);
+connect();
+pump();
+draw();
+</script>
+</body>
+</html>

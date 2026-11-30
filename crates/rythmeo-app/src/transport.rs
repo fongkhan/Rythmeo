@@ -26,6 +26,11 @@ impl Transport {
         self.rate != 0.0
     }
 
+    /// En lecture, et l'image avance (le son n'est plus attendu).
+    pub fn started(&self) -> bool {
+        self.rate != 0.0 && self.waiting.is_none()
+    }
+
     pub fn seek(&mut self, pos: f64) {
         self.pos = pos.max(0.0);
         self.rebase(self.pos);

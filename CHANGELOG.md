@@ -1,5 +1,7 @@
 À venir
 
+- Page pour tablettes et téléphones sur le réseau local (Affichage > Tablettes).
+- Recherche des mises à jour, et installation après accord (Aide > Rechercher une mise à jour).
 - Version macOS expérimentale (Apple Silicon et Intel).
 
 Rythmeo 0.4.0

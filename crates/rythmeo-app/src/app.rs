@@ -4,7 +4,7 @@ use crate::command::{self, Cmd};
 use crate::dialogs::{Dialog, RoleThen};
 use crate::settings::Settings;
 use crate::transport::Transport;
-use crate::{files, rythmo};
+use crate::{files, rythmo, updates};
 use rythmeo_core::{edit::History, search::Query, Document, Line, SignKind, TRACKS};
 use rythmeo_media::{audio::AudioOut, shots, source, video::VideoPlayer, wave::Wave};
 use eframe::egui::{self, Event, Key, ViewportCommand};
@@ -61,6 +61,11 @@ pub struct App {
     pub deinterlace: bool,
     pub control_screen: bool,
     pub actor: Option<Actor>,
+    /// Page web ouverte aux tablettes du réseau local.
+    pub remote: Option<crate::remote::Server>,
+    pub update_check: Option<updates::Check>,
+    /// Nouvelle version trouvée, pas encore proposée.
+    pub update_found: Option<updates::Release>,
     /// Rôle mis en avant pour le comédien.
     pub actor_role: Option<String>,
     pub shot_job: Option<shots::Job>,
@@ -125,6 +130,9 @@ impl App {
             // Écran débranché : rien ne s'ouvre, plutôt que de couvrir l'écran principal.
             actor: settings.actor_at_start.and_then(|n| monitors::list().get(n).copied()).map(|m| Actor { monitor: Some(m), shown: 0 }),
             actor_role: None,
+            remote: None,
+            update_check: None,
+            update_found: None,
             shot_job: None,
             proxy_job: None,
             audio_track: 0,
@@ -161,6 +169,12 @@ impl App {
         });
         app.ffmpeg = Some(rx);
         source::clean_cache(&crate::settings::proxy_dir(), Duration::from_secs(60 * 24 * 3600));
+        updates::clean_up();
+        // Les essais n'interrogent jamais le réseau.
+        let quiet = cfg!(test) || std::env::var_os("RYTHMEO_DATA").is_some();
+        if app.settings.check_updates && !quiet && updates::due(app.settings.last_update_check, updates::now()) {
+            app.search_update(&cc.egui_ctx, false);
+        }
         app
     }
 
@@ -292,6 +306,62 @@ impl App {
     pub fn goto(&mut self, frame: i64) {
         self.stop();
         self.transport.seek(frame as f64);
+    }
+
+    fn search_update(&mut self, ctx: &egui::Context, asked: bool) {
+        let ctx = ctx.clone();
+        self.update_check = Some(updates::Check::start(asked, move || ctx.request_repaint()));
+    }
+
+    fn poll_update(&mut self) {
+        if let Some((r, asked)) = self.update_check.as_ref().and_then(|c| c.poll().map(|r| (r, c.asked))) {
+            self.update_check = None;
+            if r.is_ok() {
+                self.settings.last_update_check = updates::now();
+                self.settings.save();
+            }
+            match r {
+                Ok(Some(v)) if asked || self.settings.skip_version.as_ref() != Some(&v.version) => self.update_found = Some(v),
+                Ok(_) if asked => self.say(format!("Rythmeo {} est la dernière version.", updates::CURRENT)),
+                Err(e) if asked => self.say(e),
+                // Sans réseau, une recherche automatique n'a rien à dire.
+                _ => {}
+            }
+        }
+        // Jamais au milieu d'un travail : ni lecture, ni saisie, ni autre boîte de dialogue.
+        let busy = self.dialog.is_some() || self.editing.is_some() || self.transport.playing() || self.opening() || self.drag.is_some() || self.proxy_job.is_some();
+        if !busy {
+            if let Some(release) = self.update_found.take() {
+                self.open_dialog_window(Dialog::Update { release, download: None, error: String::new() });
+            }
+        }
+    }
+
+    /// Ferme l'application au profit de l'installateur, après avoir proposé d'enregistrer.
+    pub fn install_update(&mut self, path: &std::path::Path, asset: &updates::Asset) -> Result<(), String> {
+        if !self.confirm_discard() {
+            return Err("Mise à jour reportée.".into());
+        }
+        updates::install(path, asset)?;
+        self.quitting = true;
+        Ok(())
+    }
+
+    /// Envoie l'état aux tablettes.
+    fn publish(&mut self) {
+        let Some(mut remote) = self.remote.take() else { return };
+        let (pos, rate) = (self.transport.pos, self.transport.rate);
+        let speed = if self.transport.started() { rate * self.fps() } else { 0.0 };
+        let picture = self.video.as_ref().filter(|_| remote.viewers() > 0).and_then(|v| {
+            // En lecture, les images partent en avance ; celles qui ne sont pas encore décodées attendront.
+            let ahead = if speed > 0.0 { speed * crate::remote::LEAD } else { 0.0 };
+            let (now, goal) = (self.video_index(pos), self.video_index(pos + ahead));
+            let (n, f) = (now..=goal).rev().find_map(|n| v.get(n).map(|f| (n, f)))
+                .or_else(|| v.nearest(now, if rate != 0.0 { 12 } else { 0 }))?;
+            Some((self.doc.header.timestamp + self.doc.rate.from_video_index(n, v.info.fps()), f))
+        });
+        remote.publish(&self.doc, pos, speed, self.video.is_some(), picture);
+        self.remote = Some(remote);
     }
 
     /// Touches tapées dans une fenêtre secondaire, que `raw_input_hook` ne voit pas.
@@ -913,6 +983,7 @@ impl App {
                 self.actor = Some(Actor { monitor, shown: 0 });
                 self.say("Écran comédien : Échap ou double-clic dans la fenêtre pour en sortir.");
             }
+            Tablets => self.open_dialog_window(Dialog::Tablets { address: 0, error: String::new() }),
             ActorOff => self.actor = None,
             ActorAtStart => {
                 // Retient l'écran où il se trouve maintenant.
@@ -977,6 +1048,10 @@ impl App {
             Notes => self.open_dialog_window(Dialog::Notes),
             Website => {
                 let _ = open::that(env!("CARGO_PKG_REPOSITORY"));
+            }
+            CheckUpdates => {
+                self.say("Recherche d'une mise à jour…");
+                self.search_update(ctx, true);
             }
             Updates => {
                 let _ = open::that(concat!(env!("CARGO_PKG_REPOSITORY"), "/releases"));
@@ -1209,6 +1284,8 @@ impl eframe::App for App {
             self.release_hold();
         }
         self.handle_keys(ctx);
+        self.publish();
+        self.poll_update();
         self.autosave();
 
         if let Some((t, n, last)) = &mut self.fps_count {

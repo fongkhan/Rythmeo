@@ -23,6 +23,12 @@ pub struct Settings {
     /// Demander le rôle à chaque nouvelle phrase, comme l'original.
     pub ask_role: bool,
     pub waveform: bool,
+    /// Chercher une nouvelle version au lancement, une fois par jour.
+    pub check_updates: bool,
+    /// Dernière recherche, en secondes Unix.
+    pub last_update_check: u64,
+    /// Version que l'utilisateur ne veut pas qu'on lui propose.
+    pub skip_version: Option<String>,
     /// Écran comédien : image au-dessus de la bande, et agrandissement de la bande.
     pub actor_image: bool,
     pub actor_zoom: f32,
@@ -52,6 +58,9 @@ impl Default for Settings {
             shot_gap_ms: 200,
             ask_role: true,
             waveform: true,
+            check_updates: true,
+            last_update_check: 0,
+            skip_version: None,
             actor_image: true,
             actor_zoom: 1.6,
             actor_at_start: None,

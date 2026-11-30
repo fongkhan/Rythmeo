@@ -17,6 +17,17 @@ Réglages Système > Confidentialité et sécurité > « Ouvrir quand même ».
 Cmd remplace Ctrl et Option remplace Alt ; remplacer est en Cmd + Option + F. Les chiffres se tapent avec ou sans pavé numérique.
 F11 et les touches de fonction peuvent être réservées par le système (Réglages Système > Clavier).
 
+## Tablettes
+
+Affichage > Tablettes > « Partager sur le réseau local » affiche une adresse et un code QR : la bande et l'image s'ouvrent, en lecture seule,
+dans le navigateur d'une tablette ou d'un téléphone du même réseau. Rien ne passe par Internet ; l'adresse contient un code qui change à chaque partage.
+La liaison n'est pas chiffrée (HTTP) : à réserver à un réseau de confiance.
+
+## Mises à jour
+
+Au lancement, une fois par jour, Rythmeo demande à GitHub le numéro de la dernière version (désactivable dans les préférences).
+Rien n'est téléchargé sans accord. L'installateur reçu n'est lancé que si son empreinte SHA-256 est celle publiée par GitHub.
+
 ## Vidéo et son
 
 Tout ce que FFmpeg sait décoder s'ouvre (menu ou glisser-déposer), y compris un fichier audio seul.

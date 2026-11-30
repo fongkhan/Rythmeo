@@ -220,7 +220,7 @@ fn every_dialog_opens() {
     let ctx = h.ctx.clone();
     for (c, name) in [
         (Cmd::Goto, "goto"), (Cmd::Find, "find"), (Cmd::Replace, "replace"), (Cmd::Roles, "roles"), (Cmd::Properties, "props"), (Cmd::ExportScript, "export"),
-        (Cmd::Shift, "shift"), (Cmd::Prefs, "prefs"), (Cmd::Verify, "verify"), (Cmd::Shortcuts, "shortcuts"), (Cmd::About, "about"),
+        (Cmd::Shift, "shift"), (Cmd::Prefs, "prefs"), (Cmd::Verify, "verify"), (Cmd::Shortcuts, "shortcuts"), (Cmd::About, "about"), (Cmd::Tablets, "tablettes"),
         (Cmd::Mark, "mark"), (Cmd::DeleteMark, "marks"), (Cmd::Timestamp, "timestamp"),
     ] {
         h.state_mut().run(c, &ctx);
@@ -726,6 +726,119 @@ fn find_and_replace() {
 }
 
 /// L'écran comédien s'ouvre, suit le document, transmet le clavier et se ferme.
+#[test]
+fn tablets_follow_the_application() {
+    let Some(v) = video() else { return };
+    let mut h = harness(None);
+    open_media(&mut h, &v);
+    wait_video(&mut h);
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    h.state_mut().remote = Some(crate::remote::Server::with(listener, &rythmeo_core::Document::new()).unwrap());
+    let url = h.state().remote.as_ref().unwrap().url(std::net::Ipv4Addr::LOCALHOST);
+    let at = url.trim_start_matches("http://").split('/').next().unwrap().to_string();
+    let base = url[7 + at.len()..].to_string();
+    use std::io::{Read, Write};
+    let mut events = std::net::TcpStream::connect(&at).unwrap();
+    events.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    events.write_all(format!("GET {base}events HTTP/1.1\r\n\r\n").as_bytes()).unwrap();
+    let mut buf = [0; 2048];
+    assert!(events.read(&mut buf).unwrap() > 0);
+    let start = h.state().doc.header.timestamp;
+    h.state_mut().goto(start + 50);
+    wait_video(&mut h);
+    let t = Instant::now();
+    let got = loop {
+        h.step();
+        let mut c = std::net::TcpStream::connect(&at).unwrap();
+        c.write_all(format!("GET {base}image?after=0 HTTP/1.1\r\n\r\n").as_bytes()).unwrap();
+        let n = c.read(&mut buf).unwrap();
+        let head = String::from_utf8_lossy(&buf[..n]).to_string();
+        if head.contains(&format!("X-Frame: {}", start + 50)) {
+            break true;
+        }
+        assert!(t.elapsed() < Duration::from_secs(5), "{head}");
+    };
+    assert!(got);
+    if std::env::var_os("RYTHMEO_SHOTS").is_some() {
+        let ctx = h.ctx.clone();
+        h.state_mut().run(Cmd::Tablets, &ctx);
+        for _ in 0..6 {
+            h.step();
+        }
+        shot(&mut h, "tablettes-partage");
+    }
+    h.state_mut().remote = None;
+    h.step();
+}
+
+#[test]
+fn update_is_offered_without_disturbing() {
+    let mut h = harness(None);
+    let release = crate::updates::Release { version: "99.0.0".into(), notes: "Nouveautés\n\n•  Essai".into(), setup: None };
+    let ctx = h.ctx.clone();
+    h.state_mut().run(Cmd::Play(1.0), &ctx);
+    h.state_mut().update_found = Some(release.clone());
+    h.step();
+    assert!(h.state().dialog.is_none(), "pas pendant la lecture");
+    h.state_mut().run(Cmd::Stop, &ctx);
+    h.step();
+    h.step();
+    assert!(matches!(h.state().dialog, Some(crate::dialogs::Dialog::Update { .. })));
+    for _ in 0..4 {
+        h.step();
+    }
+    shot(&mut h, "mise-a-jour");
+    h.press_key(Key::Escape);
+    h.step();
+    h.step();
+    assert!(h.state().dialog.is_none() && h.state().update_found.is_none(), "une seule proposition");
+    assert!(h.state().update_check.is_none(), "les essais n'interrogent pas le réseau");
+}
+
+/// Sert la page des tablettes sur cette machine, pour l'essayer dans un navigateur :
+/// `RYTHMEO_PAGE=fichier cargo test -p rythmeo-app tablet_page -- --ignored` écrit l'adresse dans le fichier.
+#[test]
+#[ignore]
+fn tablet_page() {
+    let (Some(v), Some(out)) = (video(), std::env::var_os("RYTHMEO_PAGE")) else { return };
+    let mut h = harness(None);
+    open_media(&mut h, &v);
+    wait_video(&mut h);
+    let t0 = h.state().doc.header.timestamp;
+    let roles = [h.state_mut().doc.add_role("Zoé").unwrap(), h.state_mut().doc.add_role("Le capitaine").unwrap()];
+    for k in 0..6 {
+        let (a, text) = (t0 + 20 + k * 45, ["Une première réplique", "Tu as entendu ?", "Rien du tout, je dormais !"][k as usize % 3]);
+        h.state_mut().doc.lines.push(rythmeo_core::Line {
+            role: Some(roles[k as usize % 2].clone()), track: (k % 3) as u8, off: k == 4, text: text.into(),
+            signs: vec![
+                rythmeo_core::Sign { frame: a, kind: SignKind::InOpen, anchor: None },
+                rythmeo_core::Sign { frame: a + 50, kind: SignKind::OutOpen, anchor: Some(text.chars().count()) },
+            ],
+            ..Default::default()
+        });
+    }
+    h.state_mut().doc.add_loop(t0 + 10).unwrap();
+    h.state_mut().doc.shots.push(t0 + 60);
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    h.state_mut().remote = Some(crate::remote::Server::with(listener, &rythmeo_core::Document::new()).unwrap());
+    std::fs::write(out, h.state().remote.as_ref().unwrap().url(std::net::Ipv4Addr::LOCALHOST)).unwrap();
+    let ctx = h.ctx.clone();
+    let begun = Instant::now();
+    while begun.elapsed() < Duration::from_secs(600) {
+        // Douze secondes de lecture, trois de pause.
+        match begun.elapsed().as_secs() % 15 {
+            0 if !h.state().transport.playing() => {
+                h.state_mut().goto(t0);
+                h.state_mut().run(Cmd::Play(1.0), &ctx);
+            }
+            11 if h.state().transport.playing() => h.state_mut().run(Cmd::Stop, &ctx),
+            _ => {}
+        }
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn actor_screen() {
     let mut h = harness(None);

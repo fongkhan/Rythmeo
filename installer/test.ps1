@@ -35,6 +35,19 @@ foreach ($t in 'ffmpeg', 'ffprobe') {
 }
 Run $setup.FullName $install
 Check ((Installed) -eq 1) 'mise à jour par-dessus'
+# Comme depuis Rythmeo : l'installateur silencieux rouvre l'application, et seulement si on le lui demande.
+$log = Join-Path ([IO.Path]::GetTempPath()) 'essai-rythmeo.log'
+foreach ($ask in $false, $true) {
+  Remove-Item $log -Force -Confirm:$false -ErrorAction SilentlyContinue
+  $extra = $install + "/LOG=`"$log`""
+  if ($ask) { $extra += '/RELANCER=1' }
+  Run $setup.FullName $extra
+  $runs = @(Select-String -Path $log -Pattern 'Filename: .*\rythmeo\.exe').Count
+  Check ($runs -eq $(if ($ask) { 2 } else { 1 })) "relance : $ask"
+}
+Start-Sleep -Seconds 2
+Get-Process rythmeo -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$dir\rythmeo.exe" } | Stop-Process -Force -Confirm:$false
+Remove-Item $log -Force -Confirm:$false -ErrorAction SilentlyContinue
 Run "$dir\unins000.exe" @()
 # Le désinstalleur se relance depuis un dossier temporaire : on attend qu'il ait fini.
 for ($i = 0; $i -lt 60 -and ((Test-Path $dir) -or (Installed) -gt 0); $i++) { Start-Sleep -Milliseconds 500 }

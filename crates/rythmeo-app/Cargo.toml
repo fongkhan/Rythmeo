@@ -21,6 +21,9 @@ base64 = "0.22"
 open = "5"
 dirs = "6"
 time = { version = "0.3", features = ["local-offset", "formatting", "macros"] }
+qrcode = { version = "0.15.0", default-features = false }
+if-addrs = "0.15.0"
+sha2 = "0.11.2"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
