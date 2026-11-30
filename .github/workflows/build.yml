@@ -1,0 +1,103 @@
+name: Construction
+
+# Chaque poussée et chaque proposition : tests. Le setup est construit sur main et sur les étiquettes v*.
+# Une étiquette v* prépare aussi une version GitHub en brouillon, à relire avant de la publier.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    # Gratuit sur un dépôt public ; ignoré sur un dépôt privé, pour ne pas consommer de quota.
+    if: github.event.repository.private == false
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            !target/installer
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: L'étiquette correspond à la version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($env:TAG -ne "v$v") { throw "Étiquette $env:TAG, mais Cargo.toml annonce $v." }
+
+      - name: FFmpeg
+        shell: powershell
+        run: |
+          $ff = & ./installer/ffmpeg.ps1
+          # Sans BOM, que PowerShell 5 ajouterait au nom de la variable.
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "RYTHMEO_FFMPEG=$ff\bin`n")
+
+      - name: Tests, avec le FFmpeg livré
+        run: cargo test --locked --workspace -- --test-threads=1
+
+      - name: Setup
+        if: github.event_name != 'pull_request'
+        shell: powershell
+        run: ./installer/build.ps1
+
+      - name: Essai du setup
+        if: github.event_name != 'pull_request'
+        shell: powershell
+        run: ./installer/test.ps1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request'
+        with:
+          name: setup
+          path: dist/*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  draft:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Récupérer le setup
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download ${{ github.run_id }} -R ${{ github.repository }} -n setup -D dist
+
+      - name: Version en brouillon
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $exe = Get-Item dist/*.exe
+          $sum = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          "SHA-256 de ``$($exe.Name)`` : ``$sum``" | Out-File notes.md -Encoding utf8
+          gh release create $env:TAG $exe -R ${{ github.repository }} --draft --verify-tag --title "Rythmeo $($env:TAG.Substring(1))" --generate-notes --notes-file notes.md

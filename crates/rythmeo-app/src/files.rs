@@ -87,6 +87,7 @@ impl App {
         self.history.clear();
         self.dirty = false;
         self.video = None;
+        self.opening_media = None;
         self.vi = false;
         self.refresh_audio();
         self.track = self.doc.header.last_track;
@@ -186,32 +187,43 @@ impl App {
     }
 
     /// `adopt` : l'utilisateur choisit ce média, le document est modifié en conséquence.
+    /// L'examen se fait en arrière-plan ; voir `poll_media`.
     pub fn set_video(&mut self, path: &Path, adopt: bool) {
         self.stop();
-        let info = match probe::probe_video(path) {
-            Ok(i) => i,
-            // Pas d'image : un fichier audio devient le son du projet.
-            Err(_) if probe::has_audio(path) => return self.set_audio(path),
-            Err(e) => return warn(&e),
-        };
-        let proxy = source::proxy_path(&proxy_dir(), path);
-        if proxy.is_file() {
-            source::touch(&proxy);
-            return self.show_video(path, &proxy, &info, adopt);
-        }
-        match source::plan(path, &info) {
-            source::Plan::Direct => self.show_video(path, path, &info, adopt),
-            source::Plan::Proxy(why) => self.start_proxy(path, adopt, why),
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = path.to_path_buf();
+        std::thread::spawn(move || {
+            let _ = tx.send(source::examine(&p, &proxy_dir()));
+        });
+        self.opening_media = Some((path.to_path_buf(), adopt, rx));
+    }
+
+    /// Termine l'ouverture d'un média quand son examen est prêt.
+    pub fn poll_media(&mut self) {
+        let Some(media) = self.opening_media.as_ref().and_then(|m| m.2.try_recv().ok()) else { return };
+        let (path, adopt, _) = self.opening_media.take().unwrap();
+        match media {
+            source::Media::Video { file, info } => self.show_video(&path, &file, &info, adopt),
+            source::Media::Prepare { info, why } => self.prepare_video(&path, info, adopt, why),
+            source::Media::Sound => self.set_audio(&path),
+            source::Media::Unreadable(e) => warn(&e),
         }
     }
 
     /// Prépare une copie de travail, puis l'ouvre (voir la boîte « Préparation de la vidéo »).
     pub fn start_proxy(&mut self, path: &Path, adopt: bool, why: &'static str) {
-        self.stop();
-        let start = probe::probe_video(path).and_then(|i| Ok((source::prepare(path, &i, &source::proxy_path(&proxy_dir(), path))?, i)));
-        match start {
+        match probe::probe_video(path) {
+            Ok(info) => self.prepare_video(path, info, adopt, why),
             Err(e) => warn(&e),
-            Ok((job, info)) => {
+        }
+    }
+
+    fn prepare_video(&mut self, path: &Path, info: MediaInfo, adopt: bool, why: &'static str) {
+        self.stop();
+        match source::prepare(path, &info, &source::proxy_path(&proxy_dir(), path)) {
+            Err(e) => warn(&e),
+            Ok(job) => {
+                self.leave_edit();
                 self.proxy_job = Some(job);
                 self.dialog = Some(Dialog::Preparing { path: path.to_path_buf(), adopt, why, done: 0.0, total: info.duration });
             }
@@ -349,15 +361,21 @@ impl App {
             return;
         }
         self.last_autosave = std::time::Instant::now();
+        match self.write_backup() {
+            Ok(()) => prune_backups(&autosave_dir(), &self.stem()),
+            Err(e) => self.say(format!("Échec de la sauvegarde automatique : {e}")),
+        }
+    }
+
+    /// Écrit une sauvegarde horodatée du document en cours.
+    pub fn write_backup(&self) -> Result<(), String> {
         let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
         let stamp = now.format(time::macros::format_description!("[year]-[month]-[day] [hour]h[minute]")).unwrap_or_default();
         let dir = autosave_dir();
-        let _ = std::fs::create_dir_all(&dir);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let mut doc = self.doc.clone();
         doc.header.last_frame = self.transport.frame();
-        if let Err(e) = write_atomic(&dir.join(format!("{} {stamp}.detx.bak", self.stem())), &detx::store(&doc, VERSION)) {
-            self.say(format!("Échec de la sauvegarde automatique : {e}"));
-        }
+        write_atomic(&dir.join(format!("{} {stamp}.detx.bak", self.stem())), &detx::store(&doc, VERSION))
     }
 
     pub fn import_detection(&mut self) {
@@ -438,22 +456,51 @@ impl App {
     }
 }
 
+/// Sauvegardes d'un document, de la plus ancienne à la plus récente.
+fn backups(dir: &Path, stem: &str) -> Vec<(SystemTime, PathBuf)> {
+    let prefix = format!("{stem} ");
+    let mut v: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        // « nom AAAA-MM-JJ HHhMM.detx.bak » : la suite du nom doit être exactement l'horodatage.
+        let rest = name.strip_prefix(&prefix)?.strip_suffix(".detx.bak")?;
+        (rest.chars().count() == 16 && rest.starts_with(|c: char| c.is_ascii_digit())).then_some(())?;
+        Some((e.metadata().ok()?.modified().ok()?, e.path()))
+    }).collect();
+    v.sort();
+    v
+}
+
+/// Garde les 30 dernières sauvegardes d'un document.
+fn prune_backups(dir: &Path, stem: &str) {
+    let v = backups(dir, stem);
+    for (_, p) in &v[..v.len().saturating_sub(30)] {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
 /// Sauvegarde automatique plus récente que le fichier.
 fn newer_backup(path: &Path) -> Option<PathBuf> {
     let saved = std::fs::metadata(path).ok()?.modified().ok()?;
-    let prefix = format!("{} ", path.file_stem()?.to_string_lossy());
-    let mut best: Option<(SystemTime, PathBuf)> = None;
-    for e in std::fs::read_dir(autosave_dir()).ok()?.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        // « nom AAAA-MM-JJ HHhMM.detx.bak » : la suite du nom doit être exactement l'horodatage.
-        let Some(rest) = name.strip_prefix(&prefix).and_then(|r| r.strip_suffix(".detx.bak")) else { continue };
-        if rest.chars().count() != 16 || !rest.starts_with(|c: char| c.is_ascii_digit()) {
-            continue;
+    backups(&autosave_dir(), &path.file_stem()?.to_string_lossy()).pop().filter(|b| b.0 > saved).map(|b| b.1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_backups_are_pruned_and_others_kept() {
+        let d = std::env::temp_dir().join(format!("rythmeo-bak-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for i in 0..40 {
+            std::fs::write(d.join(format!("film 2026-01-01 10h{i:02}.detx.bak")), "x").unwrap();
         }
-        let Some(t) = e.metadata().ok().and_then(|m| m.modified().ok()) else { continue };
-        if t > saved && best.as_ref().is_none_or(|b| t > b.0) {
-            best = Some((t, e.path()));
+        for n in ["film long 2026-01-01 10h00.detx.bak", "film perso.detx.bak", "film.detx"] {
+            std::fs::write(d.join(n), "x").unwrap();
         }
+        prune_backups(&d, "film");
+        assert_eq!(backups(&d, "film").len(), 30);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 33);
+        std::fs::remove_dir_all(d).unwrap();
     }
-    best.map(|b| b.1)
 }

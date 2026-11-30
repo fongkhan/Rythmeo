@@ -28,6 +28,7 @@ fn harness(file: Option<PathBuf>) -> H {
     for _ in 0..4 {
         h.step();
     }
+    settle(&mut h);
     h.state_mut().settings.ask_role = false;
     h
 }
@@ -62,7 +63,7 @@ fn video() -> Option<PathBuf> {
         let ok = std::process::Command::new(rythmeo_media::tool("ffmpeg"))
             .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=25:d=12"])
             .args(["-f", "lavfi", "-i", "sine=f=330:d=12", "-timecode", "01:00:00:00"])
-            .args(["-pix_fmt", "yuv420p", "-c:v", "libx264", "-c:a", "aac"]).arg(&p).status().unwrap();
+            .args(["-pix_fmt", "yuv420p", "-c:v", "mpeg4", "-c:a", "aac"]).arg(&p).status().unwrap();
         assert!(ok.success());
         Some(p)
     }).clone()
@@ -78,6 +79,21 @@ fn wait_video(h: &mut H) {
     h.step();
 }
 
+/// Ouvre un média et attend la fin de son examen.
+fn open_media(h: &mut H, p: &Path) {
+    h.state_mut().set_video(p, true);
+    settle(h);
+}
+
+fn settle(h: &mut H) {
+    let t = Instant::now();
+    while h.state().opening() {
+        assert!(t.elapsed() < Duration::from_secs(20), "média jamais examiné");
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
+}
+
 const CTRL: Modifiers = Modifiers { alt: false, ctrl: true, shift: false, mac_cmd: false, command: true };
 
 /// Le parcours complet d'une détection, au clavier.
@@ -85,7 +101,7 @@ const CTRL: Modifiers = Modifiers { alt: false, ctrl: true, shift: false, mac_cm
 fn detection_session() {
     let mut h = harness(None);
     if let Some(v) = video() {
-        h.state_mut().set_video(&v, true);
+        open_media(&mut h, &v);
         assert_eq!(h.state().doc.header.timestamp, 90000, "timecode de la vidéo adopté");
         wait_video(&mut h);
     } else {
@@ -167,7 +183,7 @@ fn detection_session() {
 fn playback_advances_and_stops() {
     let Some(v) = video() else { return };
     let mut h = harness(None);
-    h.state_mut().set_video(&v, true);
+    open_media(&mut h, &v);
     wait_video(&mut h);
     key(&mut h, Key::Space, Modifiers::NONE);
     let t = Instant::now();
@@ -270,7 +286,7 @@ fn film_rate_video_keeps_document_at_25() {
     }
     let p = dir().join("film23.mp4");
     let ok = std::process::Command::new(rythmeo_media::tool("ffmpeg"))
-        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=24000/1001:d=10", "-pix_fmt", "yuv420p", "-c:v", "libx264"]).arg(&p).status().unwrap();
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=24000/1001:d=10", "-pix_fmt", "yuv420p", "-c:v", "mpeg4"]).arg(&p).status().unwrap();
     assert!(ok.success());
     let mut doc = rythmeo_core::Document::new();
     doc.header.video = p.display().to_string();
@@ -452,7 +468,7 @@ const PICTURE: [&str; 4] = ["-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=6"];
 fn difficult_video_is_prepared_once() {
     let Some(p) = generate("flux.ts", &[&PICTURE[..], &["-f", "lavfi", "-i", "sine=d=6", "-c:v", "mpeg2video", "-c:a", "mp2"]].concat()) else { return };
     let mut h = harness(None);
-    h.state_mut().set_video(&p, true);
+    open_media(&mut h, &p);
     assert!(matches!(h.state().dialog, Some(crate::dialogs::Dialog::Preparing { .. })));
     h.step();
     shot(&mut h, "preparation");
@@ -463,7 +479,7 @@ fn difficult_video_is_prepared_once() {
     h.state_mut().goto(100);
     wait_video(&mut h);
     let mut h2 = harness(None);
-    h2.state_mut().set_video(&p, true);
+    open_media(&mut h2, &p);
     assert!(h2.state().dialog.is_none() && h2.state().video.is_some(), "la copie est réutilisée");
     let ctx = h2.ctx.clone();
     h2.state_mut().run(Cmd::Play(1.0), &ctx);
@@ -475,12 +491,12 @@ fn difficult_video_is_prepared_once() {
 fn sound_only_tracks_and_rotation() {
     let Some(wav) = generate("voix.opus", &["-f", "lavfi", "-i", "sine=d=2"]) else { return };
     let mut h = harness(None);
-    h.state_mut().set_video(&wav, true);
+    open_media(&mut h, &wav);
     assert!(h.state().video.is_none() && h.state().vi && h.state().audio_file.as_deref() == Some(wav.as_path()));
 
     let two = generate("pistes.mkv", &[&PICTURE[..], &["-f", "lavfi", "-i", "sine=f=300:d=6", "-f", "lavfi", "-i", "sine=f=900:d=6", "-map", "0", "-map", "1", "-map", "2",
         "-c:v", "ffv1", "-c:a", "flac", "-metadata:s:a:0", "language=jpn", "-metadata:s:a:1", "language=fre"]].concat()).unwrap();
-    h.state_mut().set_video(&two, true);
+    open_media(&mut h, &two);
     let tracks = h.state().video.as_ref().unwrap().info.audio_tracks.clone();
     assert!(tracks.len() == 2 && tracks[1].contains("fre"), "{tracks:?}");
     let ctx = h.ctx.clone();
@@ -489,7 +505,145 @@ fn sound_only_tracks_and_rotation() {
 
     let flat = generate("plat.mp4", &[&PICTURE[..], &["-c:v", "mpeg4"]].concat()).unwrap();
     let turned = generate("tourne.mp4", &["-display_rotation", "90", "-i", flat.to_str().unwrap(), "-c", "copy"]).unwrap();
-    h.state_mut().set_video(&turned, true);
+    open_media(&mut h, &turned);
     let v = h.state().video.as_ref().unwrap();
     assert_eq!((v.info.width, v.info.height, v.width, v.height), (240, 320, 240, 320));
+}
+
+/// Mesures sur un projet de long métrage : `cargo test --release -p rythmeo-app bench -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn bench_feature_film() {
+    use rythmeo_core::{Line, Sign};
+    let mut doc = rythmeo_core::Document::new();
+    let photo = "A".repeat(12_000);
+    let roles: Vec<String> = (0..30).map(|i| doc.add_role(&format!("Rôle {i}")).unwrap()).collect();
+    doc.roles.iter_mut().for_each(|r| r.image = Some(photo.clone()));
+    for i in 0..3000i64 {
+        let f = i * 45;
+        let text = format!("Voici la réplique numéro {i}, assez longue pour être réaliste.");
+        let n = text.chars().count();
+        doc.lines.push(Line { role: Some(roles[(i % 30) as usize].clone()), track: (i % 4) as u8, text, signs: vec![
+            Sign { frame: f, kind: SignKind::InOpen, anchor: Some(0) },
+            Sign { frame: f + 20, kind: SignKind::Mpb, anchor: Some(n / 2) },
+            Sign { frame: f + 60, kind: SignKind::OutOpen, anchor: Some(n) },
+        ], ..Default::default() });
+    }
+    doc.loops = (0..150).map(|i| rythmeo_core::Loop { frame: i * 900, number: 0 }).collect();
+    doc.shots = (0..1800).map(|i| i * 75 + 7).collect();
+    doc.sort();
+    let time = |name: &str, n: u32, f: &mut dyn FnMut()| {
+        let t = Instant::now();
+        for _ in 0..n {
+            f();
+        }
+        eprintln!("{name:32} {:8.3} ms", t.elapsed().as_secs_f64() * 1000.0 / n as f64);
+    };
+    let mut h = harness(None);
+    h.state_mut().doc = doc.clone();
+    let xml = detx::store(&doc, "x");
+    eprintln!("DetX : {} Ko", xml.len() / 1024);
+    time("clone du document", 50, &mut || drop(std::hint::black_box(doc.clone())));
+    time("écriture DetX", 10, &mut || drop(std::hint::black_box(detx::store(&doc, "x"))));
+    time("lecture DetX", 10, &mut || drop(std::hint::black_box(detx::load(&xml, None).unwrap())));
+    let mut pos = 60_000.0;
+    time("une image affichée (défilement)", 200, &mut || {
+        pos += 0.4;
+        h.state_mut().transport.seek(pos);
+        h.step();
+    });
+    time("une image affichée (immobile)", 200, &mut || h.step());
+    let mut f = 70_000;
+    time("une édition (voix off)", 100, &mut || {
+        f += 45;
+        h.state_mut().goto(f);
+        h.state_mut().edit(|d| {
+            let i = d.lines.iter().position(|l| l.start() >= f).unwrap();
+            d.lines[i].off ^= true;
+            Ok(())
+        });
+    });
+    time("changement de plan ajouté", 100, &mut || {
+        f += 45;
+        h.state_mut().edit(|d| d.add_shot(f));
+    });
+    h.state_mut().goto(60_000);
+    h.state_mut().track = 1;
+    let i = h.state().doc.lines.iter().position(|l| l.start() > 60_000).unwrap();
+    h.state_mut().enter_edit(i);
+    time("un caractère tapé", 100, &mut || text(&mut h, "a"));
+    let img = vec![90u8; 1920 * 1080 * 4];
+    time("texture 1080p, conversion", 20, &mut || drop(std::hint::black_box(crate::views::opaque(&img))));
+    let mut history = rythmeo_core::edit::History::default();
+    history.push(doc.clone());
+    time("mise en historique", 50, &mut || {
+        doc.lines[7].off ^= true;
+        history.push(doc.clone());
+    });
+}
+
+/// Le son d'une vidéo donne une forme d'onde, calée et masquable.
+#[test]
+fn waveform_follows_the_sound() {
+    let Some(p) = generate("onde.mkv", &[&PICTURE[..], &["-f", "lavfi", "-i", "aevalsrc='if(between(t,2,4),0.8*sin(440*2*PI*t),0)':d=6", "-c:v", "ffv1", "-c:a", "flac"]].concat()) else { return };
+    let mut h = harness(None);
+    open_media(&mut h, &p);
+    let t = Instant::now();
+    while !h.state().wave.as_ref().is_some_and(|w| w.done()) {
+        assert!(t.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
+    // Hors des bords du son, que le filtrage étale d'un centième de seconde.
+    let at = |h: &H, a: f64, b: f64| h.state().wave.as_ref().unwrap().slices(a, b, 1)[0];
+    let s = [at(&h, 0.0, 1.9), at(&h, 2.1, 3.9), at(&h, 4.1, 6.0)];
+    assert!(s[0] < 0.1 && s[1] > 0.8 && s[2] < 0.1, "{s:?}");
+    h.state_mut().goto(75);
+    wait_video(&mut h);
+    text(&mut h, "2");
+    shot(&mut h, "onde");
+    let ctx = h.ctx.clone();
+    h.state_mut().run(Cmd::ToggleWave, &ctx);
+    h.step();
+    assert!(h.state().wave.is_none());
+}
+
+/// Un plantage laisse une sauvegarde du travail non enregistré.
+#[test]
+fn crash_leaves_a_backup() {
+    let r = std::panic::catch_unwind(|| {
+        let mut h = harness(None);
+        h.state_mut().doc.header.title = "Plantage simulé".into();
+        text(&mut h, "2");
+        assert!(h.state().dirty);
+        panic!("plantage voulu par le test");
+    });
+    assert!(r.is_err());
+    let found = std::fs::read_dir(crate::settings::autosave_dir()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("Plantage simulé"));
+    assert!(found);
+}
+
+/// K lit la phrase en boucle ; K ou la pause arrête.
+#[test]
+fn loop_playback_repeats_the_line() {
+    let mut h = harness(None);
+    for (f, k) in [(1000, "2"), (1005, "3")] {
+        h.state_mut().goto(f);
+        text(&mut h, k);
+    }
+    h.state_mut().goto(1003);
+    text(&mut h, "k");
+    assert_eq!(h.state().repeat, Some((988, 1017)));
+    let (t, mut turns, mut last) = (Instant::now(), 0, 0);
+    while t.elapsed() < Duration::from_millis(2800) {
+        h.step();
+        let f = h.state().transport.frame();
+        assert!((988..=1020).contains(&f), "{f}");
+        turns += (f < last) as u32;
+        last = f;
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    assert!(turns >= 2, "{turns} reprises");
+    key(&mut h, Key::Space, Modifiers::NONE);
+    assert!(h.state().repeat.is_none() && !h.state().transport.playing());
 }

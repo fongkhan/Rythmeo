@@ -11,9 +11,9 @@ pub enum Cmd {
     TrackStep(i8), Track(u8), Sign(SignKind), Loop, Shot, MoveSign(i64), Delete, DeleteSign, Attach(i64), Detach, DetachAll,
     ChangeKind(SignKind), ToggleEdit, Cancel, DeleteLine, MoveTrack(u8), Off, SetRole(Option<String>), Roles,
     DetectShots, Verify, Shift, Prefs,
-    PlayPause, Play(f64), Stop, Step(i64), Sign1(i8), Line(i8), RoleLine(i8), LoopStep(i8),
+    PlayPause, PlayLoop, Play(f64), Stop, Step(i64), Sign1(i8), Line(i8), RoleLine(i8), LoopStep(i8),
     Timestamp, Goto, Mark, DeleteMark, GotoFrame(i64),
-    ToggleText, ToggleGrid, Fullscreen, Zoom(f32), Deinterlace, HighQuality, ControlScreen,
+    ToggleText, ToggleGrid, ToggleWave, Fullscreen, Zoom(f32), Deinterlace, HighQuality, ControlScreen,
     SwapAudio, Volume(f32), Mute, Shortcuts, About, FindNext, AudioTrack(usize), OptimizeVideo, ClearCache, Notes, Website, Updates,
     Reaction(char),
 }
@@ -120,6 +120,7 @@ pub fn detection_char(c: char) -> Option<Cmd> {
         '9' => Cmd::Sign(SignKind::Weuque),
         '+' => Cmd::Zoom(1.25),
         '-' => Cmd::Zoom(0.8),
+        'k' => Cmd::PlayLoop,
         'v' => Cmd::Play(-0.75),
         'b' => Cmd::Play(-0.25),
         'n' => Cmd::Play(0.25),
@@ -141,7 +142,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
         ("Exporter script et croisillé", "Ctrl + E"), ("Exporter les sous-titres", "Ctrl + Maj + E"),
     ]),
     ("Navigation", &[
-        ("Lecture / Pause", "↑ ou Espace"), ("Lecture arrière / Pause", "↓"), ("Image précédente / suivante", "Alt + ← / →"),
+        ("Lecture / Pause", "↑ ou Espace"), ("Lecture arrière / Pause", "↓"), ("Lire en boucle la phrase ou la boucle", "K"), ("Image précédente / suivante", "Alt + ← / →"),
         ("Signe précédent / suivant", "← / →"), ("Phrase précédente / suivante", "F9 / F10"),
         ("… du rôle courant", "Ctrl + F9 / F10"), ("Boucle précédente / suivante", "F11 / F12"),
         ("Aller au timecode", "Ctrl + G"), ("Marquer la position", "Ctrl + D"),

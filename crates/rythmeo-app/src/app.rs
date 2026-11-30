@@ -6,7 +6,7 @@ use crate::settings::Settings;
 use crate::transport::Transport;
 use crate::{files, rythmo};
 use rythmeo_core::{edit::History, search::Query, Document, Line, SignKind, TRACKS};
-use rythmeo_media::{audio::AudioOut, shots, source, video::VideoPlayer};
+use rythmeo_media::{audio::AudioOut, shots, source, video::VideoPlayer, wave::Wave};
 use eframe::egui::{self, Event, Key, ViewportCommand};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -54,6 +54,11 @@ pub struct App {
     /// Copie de travail en préparation.
     pub proxy_job: Option<source::Job>,
     pub audio_track: usize,
+    /// Média en cours d'examen : chemin, adoption, résultat attendu.
+    pub opening_media: Option<(PathBuf, bool, std::sync::mpsc::Receiver<source::Media>)>,
+    pub wave: Option<Wave>,
+    /// Passage lu en boucle (images).
+    pub repeat: Option<(i64, i64)>,
     pub textures: [Option<(i64, egui::TextureHandle)>; 2],
     pub last_autosave: Instant,
     clip: Option<Line>,
@@ -102,6 +107,9 @@ impl App {
             shot_job: None,
             proxy_job: None,
             audio_track: 0,
+            opening_media: None,
+            wave: None,
+            repeat: None,
             textures: [None, None],
             last_autosave: Instant::now(),
             clip: None,
@@ -135,7 +143,7 @@ impl App {
     }
 
     pub fn opening(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.opening_media.is_some()
     }
 
     pub fn say(&mut self, s: impl Into<String>) {
@@ -177,27 +185,9 @@ impl App {
         if rate <= 0.0 || rate > 4.0 {
             return false;
         }
-        let fps = self.fps();
-        let mut t = (self.transport.pos - self.doc.header.timestamp as f64) / fps;
-        let path = if self.vi { self.audio_file.clone() } else { self.video.as_ref().filter(|v| v.info.has_audio).map(|v| v.path.clone()) };
-        let Some(path) = path else { return false };
-        if self.vi {
-            if let Some(r) = self.audio_ref {
-                // Une référence sans rapport avec le document est ignorée.
-                let offset = r - self.doc.header.timestamp as f64 / fps;
-                if offset.abs() < 600.0 {
-                    t -= offset;
-                }
-            }
-        }
+        let Some((path, track, offset)) = self.audio_source() else { return false };
+        let t = (self.transport.pos - self.doc.header.timestamp as f64) / self.fps() + offset;
         out.set_volume(if self.muted { 0.0 } else { self.settings.volume });
-        // Le son de la vidéo part du début du fichier, l'image peut commencer un peu après.
-        let track = if self.vi {
-            0
-        } else {
-            t += self.video.as_ref().map_or(0.0, |v| v.info.video_start);
-            self.audio_track
-        };
         match out.play(&path, track, t, rate) {
             Ok(()) => true,
             Err(e) => {
@@ -207,13 +197,70 @@ impl App {
         }
     }
 
+    /// Son écouté : fichier, piste, et décalage en secondes entre le début du document et celui du fichier.
+    pub fn audio_source(&self) -> Option<(PathBuf, usize, f64)> {
+        if self.vi {
+            let path = self.audio_file.clone()?;
+            // Une référence temporelle sans rapport avec le document est ignorée.
+            let offset = self.audio_ref.map_or(0.0, |r| r - self.doc.header.timestamp as f64 / self.fps());
+            return Some((path, 0, if offset.abs() < 600.0 { -offset } else { 0.0 }));
+        }
+        // Le son de la vidéo part du début du fichier, l'image peut commencer un peu après.
+        let v = self.video.as_ref().filter(|v| v.info.has_audio)?;
+        Some((v.path.clone(), self.audio_track, v.info.video_start))
+    }
+
+    /// Calcule la forme d'onde du son écouté, une fois par piste.
+    fn update_wave(&mut self) {
+        if !self.settings.waveform {
+            self.wave = None;
+            return;
+        }
+        let Some((path, track, _)) = self.audio_source() else {
+            self.wave = None;
+            return;
+        };
+        if self.wave.as_ref().is_none_or(|w| w.path != path || w.track != track) {
+            self.wave = Wave::start(&path, track).ok();
+        }
+    }
+
+    fn wave_growing(&self) -> bool {
+        self.wave.as_ref().is_some_and(|w| !w.done())
+    }
+
     pub fn play(&mut self, rate: f64) {
         self.transport.pause();
         let audio = self.start_audio(rate);
         self.transport.play(rate, audio);
     }
 
+    /// Lit en boucle la phrase courante, sinon la boucle courante, avec une demi-seconde d'élan.
+    fn play_loop(&mut self) {
+        if self.repeat.is_some() {
+            return self.stop();
+        }
+        let frame = self.transport.frame();
+        let margin = self.doc.rate.fps as i64 / 2;
+        let line = self.doc.line_at(self.track, frame).map(|i| &self.doc.lines[i]).filter(|l| !l.is_open());
+        let range = line.map(|l| (l.start() - margin, l.last_frame() + margin)).or_else(|| {
+            let i = self.doc.loops.iter().rposition(|l| l.frame <= frame)?;
+            Some((self.doc.loops[i].frame, self.doc.loop_end(i)?))
+        });
+        match range {
+            Some((from, to)) if to > from => {
+                let from = from.max(0);
+                self.stop();
+                self.transport.seek(from as f64);
+                self.play(1.0);
+                self.repeat = Some((from, to));
+            }
+            _ => self.say("Aucune phrase terminée ni boucle à cet endroit."),
+        }
+    }
+
     pub fn stop(&mut self) {
+        self.repeat = None;
         if let Some(a) = &self.audio {
             a.stop();
         }
@@ -246,6 +293,12 @@ impl App {
         }
         let audio = self.audio.as_ref().and_then(AudioOut::elapsed);
         self.transport.tick(self.fps(), audio);
+        if let Some((from, to)) = self.repeat.filter(|r| self.transport.frame() >= r.1) {
+            self.transport.seek(from as f64);
+            self.play(1.0);
+            self.repeat = Some((from, to));
+            return;
+        }
         let at_start = self.transport.rate < 0.0 && self.transport.pos <= 0.0;
         let at_end = self.transport.rate > 0.0 && self.video.as_ref().is_some_and(|v| {
             v.frames().is_some_and(|n| n > 0 && self.video_index(self.transport.pos) >= n)
@@ -724,6 +777,7 @@ impl App {
                 self.open_dialog_window(d);
             }
 
+            PlayLoop => self.play_loop(),
             PlayPause => if self.transport.playing() { self.stop() } else { self.play(1.0) },
             Play(r) => if self.transport.rate == r { self.stop() } else { self.play(r) },
             Stop => self.stop(),
@@ -794,6 +848,10 @@ impl App {
 
             ToggleText => self.show_text = !self.show_text,
             ToggleGrid => self.show_grid = !self.show_grid,
+            ToggleWave => {
+                self.settings.waveform = !self.settings.waveform;
+                self.settings.save();
+            }
             Fullscreen => {
                 self.fullscreen = !self.fullscreen;
                 ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
@@ -1045,6 +1103,8 @@ impl eframe::App for App {
                 self.say("FFmpeg est introuvable : la vidéo et le son ne fonctionneront pas.");
             }
         }
+        self.poll_media();
+        self.update_wave();
         self.tick();
         if let Some(i) = self.held_line() {
             let f = self.transport.frame();
@@ -1068,7 +1128,7 @@ impl eframe::App for App {
 
         if self.transport.playing() || self.drag.is_some() {
             ctx.request_repaint();
-        } else if self.editing.is_some() || self.video_pending() || self.shot_job.is_some() || self.proxy_job.is_some() {
+        } else if self.editing.is_some() || self.video_pending() || self.shot_job.is_some() || self.proxy_job.is_some() || self.opening_media.is_some() || self.wave_growing() {
             ctx.request_repaint_after(Duration::from_millis(16));
         } else {
             // Sauvegarde automatique et effacement des messages.
@@ -1078,5 +1138,14 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.settings.save();
+    }
+}
+
+impl Drop for App {
+    /// En cas de plantage, le travail en cours devient une sauvegarde automatique.
+    fn drop(&mut self) {
+        if std::thread::panicking() && self.dirty {
+            let _ = self.write_backup();
+        }
     }
 }

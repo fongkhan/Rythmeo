@@ -100,6 +100,34 @@ fn counted(info: &MediaInfo) -> bool {
     is(&["h264", "hevc", "mpegvideo", "m4v", "av1", "obu", "vvc", "h263", "mjpeg", "dirac"]) || (is(&["mpeg"]) && info.fps_num == 25 * info.fps_den)
 }
 
+/// Ce qu'est un média, déterminé sans bloquer l'interface.
+pub enum Media {
+    /// Vidéo à lire dans `file` : le média lui-même ou sa copie de travail.
+    Video { file: PathBuf, info: MediaInfo },
+    /// Vidéo à préparer d'abord.
+    Prepare { info: MediaInfo, why: &'static str },
+    Sound,
+    Unreadable(String),
+}
+
+/// Examine un média ; peut prendre quelques secondes.
+pub fn examine(path: &Path, cache: &Path) -> Media {
+    let info = match crate::probe::probe_video(path) {
+        Ok(i) => i,
+        Err(_) if crate::probe::has_audio(path) => return Media::Sound,
+        Err(e) => return Media::Unreadable(e),
+    };
+    let proxy = proxy_path(cache, path);
+    if proxy.is_file() {
+        touch(&proxy);
+        return Media::Video { file: proxy, info };
+    }
+    match plan(path, &info) {
+        Plan::Direct => Media::Video { file: path.to_path_buf(), info },
+        Plan::Proxy(why) => Media::Prepare { info, why },
+    }
+}
+
 /// Emplacement de la copie de travail d'un fichier ; change si le fichier change.
 pub fn proxy_path(cache: &Path, source: &Path) -> PathBuf {
     let mut h = std::collections::hash_map::DefaultHasher::new();

@@ -2,6 +2,7 @@
 
 use rythmeo_core::{layout, Document, Line, SignKind, TRACKS};
 use eframe::egui::{self, text::CCursor, Align2, Color32, FontId, Galley, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
+use rythmeo_media::wave::Wave;
 use std::sync::Arc;
 
 /// Place de la barre de synchro, en fraction de la largeur.
@@ -24,6 +25,8 @@ pub struct View<'a> {
     pub dark: bool,
     pub caret: Option<Caret>,
     pub interactive: bool,
+    /// Forme d'onde et décalage du son, en secondes.
+    pub wave: Option<(&'a Wave, f64)>,
 }
 
 pub enum Action {
@@ -157,6 +160,23 @@ fn paint(ui: &Ui, g: &Geometry, v: &View) {
         }
     }
     let (f0, f1) = (g.frame(g.rect.left()).floor() as i64 - 1, g.frame(g.rect.right()).ceil() as i64 + 1);
+
+    if let Some((w, offset)) = v.wave {
+        // Une barre tous les deux pixels, calée sur le son : elle défile sans scintiller.
+        let fps = v.doc.rate.real_fps();
+        let sec = |x: f32| (g.frame(x) - v.doc.header.timestamp as f64) / fps + offset;
+        let step = 2.0f32;
+        let per = (step / g.zoom) as f64 / fps;
+        let first = (sec(g.rect.left()) / per).floor();
+        let n = (g.rect.width() / step) as usize + 2;
+        let x0 = g.x((first * per - offset) * fps + v.doc.header.timestamp as f64);
+        let (mid, half) = (g.rect.center().y, g.rect.height() * 0.48);
+        let color = if v.dark { Color32::from_rgb(58, 78, 86) } else { Color32::from_rgb(205, 214, 208) };
+        for (i, a) in w.slices(first * per, (first + n as f64) * per, n).into_iter().enumerate().filter(|x| x.1 > 0.01) {
+            let x = x0 + i as f32 * step;
+            p.rect_filled(Rect::from_min_max(Pos2::new(x, mid - a * half), Pos2::new(x + step - 0.5, mid + a * half)), 0.0, color);
+        }
+    }
 
     if v.show_grid {
         let fps = v.doc.rate.fps as i64;

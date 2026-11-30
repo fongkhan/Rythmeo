@@ -105,6 +105,7 @@ impl App {
             ui.menu_button("Contrôle", |ui| {
                 ui.set_min_width(290.0);
                 item(ui, o, "Lecture / Pause", "Espace", Cmd::PlayPause);
+                item(ui, o, "Lecture en boucle", "K", Cmd::PlayLoop);
                 item(ui, o, "Lecture inverse", "Bas", Cmd::Play(-1.0));
                 item(ui, o, "Stop", "", Cmd::Stop);
                 item(ui, o, "Image suivante", "Alt+Droite", Cmd::Step(1));
@@ -150,6 +151,7 @@ impl App {
                 ui.set_min_width(260.0);
                 check(ui, o, self.show_text, "Texte", "Ctrl+Alt+F9", Cmd::ToggleText);
                 check(ui, o, self.show_grid, "Grille et signes", "Ctrl+Alt+F10", Cmd::ToggleGrid);
+                check(ui, o, self.settings.waveform, "Forme d'onde", "", Cmd::ToggleWave);
                 check(ui, o, self.fullscreen, "Plein écran", "Alt+Entrée", Cmd::Fullscreen);
                 ui.separator();
                 item(ui, o, "Zoom avant", "+", Cmd::Zoom(1.25));
@@ -249,6 +251,7 @@ impl App {
         let v = rythmo::View {
             doc: &self.doc, pos, zoom: self.settings.zoom, track: self.track, show_text: self.show_text,
             show_grid: self.show_grid, dark: self.settings.dark, caret, interactive,
+            wave: self.wave.as_ref().zip(self.audio_source().map(|s| s.2)),
         };
         let (acts, resp) = rythmo::show(ui, size, &v);
         for a in acts {
@@ -318,6 +321,9 @@ impl App {
             }
             if ui.button("⏭").on_hover_text("Boucle suivante").clicked() {
                 cmds.push(Cmd::LoopStep(1));
+            }
+            if self.repeat.is_some() {
+                ui.label("en boucle");
             }
             if playing && self.transport.rate != 1.0 {
                 ui.label(format!("× {}", self.transport.rate));
@@ -455,7 +461,7 @@ impl App {
         });
         if let Some((n, f)) = found {
             if self.textures[slot].as_ref().is_none_or(|t| t.0 != n || t.1.size() != [f.width, f.height]) {
-                let img = egui::ColorImage::from_rgba_unmultiplied([f.width, f.height], &f.rgba);
+                let img = egui::ColorImage { size: [f.width, f.height], pixels: opaque(&f.rgba) };
                 match &mut self.textures[slot] {
                     Some((k, t)) => {
                         t.set(img, egui::TextureOptions::LINEAR);
@@ -475,6 +481,11 @@ impl App {
             ui.painter().text(rect.center(), Align2::CENTER_CENTER, e, FontId::proportional(16.0), Color32::LIGHT_RED);
         }
     }
+}
+
+/// Pixels vidéo, toujours opaques : pas de prémultiplication à calculer.
+pub fn opaque(rgba: &[u8]) -> Vec<Color32> {
+    rgba.chunks_exact(4).map(|p| Color32::from_rgb(p[0], p[1], p[2])).collect()
 }
 
 /// Mire affichée sans vidéo.

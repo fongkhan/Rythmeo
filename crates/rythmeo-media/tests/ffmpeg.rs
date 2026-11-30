@@ -14,7 +14,7 @@ fn make(name: &str, lum: &str, extra: &[&str]) -> Option<PathBuf> {
     let p = std::env::temp_dir().join(format!("rythmeo-test-{}-{name}", std::process::id()));
     let st = Command::new(rythmeo_media::tool("ffmpeg"))
         .args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("color=black:s=64x64:r=25:d=4,format=gray,geq=lum='{lum}'")])
-        .args(extra).args(["-pix_fmt", "yuv420p", "-c:v", "libx264", "-g", "50", "-qp", "0"]).arg(&p).status().unwrap();
+        .args(extra).args(["-pix_fmt", "yuv420p", "-c:v", "mpeg4", "-g", "50", "-q:v", "1"]).arg(&p).status().unwrap();
     assert!(st.success());
     Some(p)
 }

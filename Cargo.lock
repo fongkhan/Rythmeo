@@ -3145,7 +3145,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rythmeo-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "dirs",
@@ -3165,7 +3165,7 @@ dependencies = [
 
 [[package]]
 name = "rythmeo-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "roxmltree",
  "thiserror 2.0.21",
@@ -3173,7 +3173,7 @@ dependencies = [
 
 [[package]]
 name = "rythmeo-media"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cpal",
  "rythmeo-core",

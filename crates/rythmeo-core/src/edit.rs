@@ -1,35 +1,80 @@
 //! Opérations d'édition. Chaque opération laisse le document trié et cohérent.
 
 use crate::model::*;
+use std::sync::Arc;
 
 type Res<T = ()> = Result<T, String>;
+
+/// État du document dont les phrases et rôles inchangés sont partagés avec l'état voisin.
+struct Snapshot {
+    /// Le document, sans phrases ni rôles.
+    rest: Document,
+    lines: Vec<Arc<Line>>,
+    roles: Arc<Vec<Role>>,
+}
+
+impl Snapshot {
+    fn new(mut doc: Document, near: Option<&Snapshot>) -> Self {
+        let lines = std::mem::take(&mut doc.lines);
+        let roles = std::mem::take(&mut doc.roles);
+        // Une insertion ou une suppression décale les phrases : on garde le décalage trouvé.
+        let mut shift = 0i64;
+        let lines = lines.into_iter().enumerate().map(|(i, l)| {
+            let near = near.map_or(&[][..], |n| &n.lines);
+            let same = [shift, shift - 1, shift + 1].into_iter().find_map(|d| {
+                let k = usize::try_from(i as i64 + d).ok()?;
+                near.get(k).filter(|o| ***o == l).map(|o| (d, o.clone()))
+            });
+            match same {
+                Some((d, o)) => {
+                    shift = d;
+                    o
+                }
+                None => Arc::new(l),
+            }
+        }).collect();
+        let roles = near.filter(|n| *n.roles == roles).map_or_else(|| Arc::new(roles), |n| n.roles.clone());
+        Snapshot { rest: doc, lines, roles }
+    }
+
+    fn document(&self) -> Document {
+        Document {
+            lines: self.lines.iter().map(|l| Line::clone(l)).collect(),
+            roles: Vec::clone(&self.roles),
+            ..self.rest.clone()
+        }
+    }
+}
 
 /// Historique par instantanés.
 #[derive(Default)]
 pub struct History {
-    undo: Vec<Document>,
-    redo: Vec<Document>,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
 }
 
 impl History {
-    const MAX: usize = 200;
+    const MAX: usize = 500;
 
     /// À appeler avec l'état *avant* modification.
     pub fn push(&mut self, before: Document) {
-        self.undo.push(before);
+        let s = Snapshot::new(before, self.undo.last());
+        self.undo.push(s);
         if self.undo.len() > Self::MAX {
             self.undo.remove(0);
         }
         self.redo.clear();
     }
     pub fn undo(&mut self, doc: &mut Document) -> bool {
-        let Some(d) = self.undo.pop() else { return false };
-        self.redo.push(std::mem::replace(doc, d));
+        let Some(s) = self.undo.pop() else { return false };
+        let current = std::mem::replace(doc, s.document());
+        self.redo.push(Snapshot::new(current, Some(&s)));
         true
     }
     pub fn redo(&mut self, doc: &mut Document) -> bool {
-        let Some(d) = self.redo.pop() else { return false };
-        self.undo.push(std::mem::replace(doc, d));
+        let Some(s) = self.redo.pop() else { return false };
+        let current = std::mem::replace(doc, s.document());
+        self.undo.push(Snapshot::new(current, Some(&s)));
         true
     }
     pub fn clear(&mut self) {
@@ -651,5 +696,43 @@ mod tests {
         assert!(h.undo(&mut d) && d == before);
         assert!(h.redo(&mut d) && d.lines.is_empty());
         assert!(!h.redo(&mut d));
+    }
+
+    #[test]
+    fn history_shares_unchanged_lines() {
+        let mut d = Document::new();
+        for i in 0..100 {
+            d.add_sign(0, i * 100, InOpen).unwrap();
+            d.add_sign(0, i * 100 + 50, OutOpen).unwrap();
+        }
+        let mut h = History::default();
+        let mut states = vec![d.clone()];
+        for i in 0..20usize {
+            h.push(d.clone());
+            match i % 4 {
+                0 => d.lines[50].off ^= true,
+                1 => {
+                    d.lines.remove(i);
+                }
+                2 => {
+                    d.add_sign(1, 1000 + i as i64, InOpen).unwrap();
+                    d.lines.retain(|l| l.track == 0 || !l.is_open());
+                }
+                _ => {
+                    d.add_role(&format!("Rôle {i}")).unwrap();
+                }
+            }
+            states.push(d.clone());
+        }
+        let shared = |a: &Snapshot, b: &Snapshot| a.lines.iter().filter(|l| b.lines.iter().any(|m| Arc::ptr_eq(l, m))).count();
+        for w in h.undo.windows(2) {
+            assert!(shared(&w[0], &w[1]) + 3 >= w[1].lines.len(), "presque tout est partagé");
+        }
+        for s in states.iter().rev().skip(1) {
+            assert!(h.undo(&mut d) && d == *s);
+        }
+        for s in &states[1..] {
+            assert!(h.redo(&mut d) && d == *s);
+        }
     }
 }

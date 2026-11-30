@@ -6,6 +6,7 @@ pub mod probe;
 pub mod shots;
 pub mod source;
 pub mod video;
+pub mod wave;
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};

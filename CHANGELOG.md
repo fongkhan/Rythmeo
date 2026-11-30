@@ -1,3 +1,12 @@
+Rythmeo 0.3.0
+
+- Lecture en boucle d'une phrase ou d'une boucle (K).
+- Forme d'onde du son sous la bande (Affichage > Forme d'onde).
+- L'ouverture d'une vidéo ne fige plus l'interface.
+- Historique de 500 étapes, bien plus économe en mémoire ; affichage 1080p plus fluide.
+- Après un plantage, le travail en cours est gardé comme sauvegarde automatique.
+- Les sauvegardes automatiques se limitent aux 30 dernières par document.
+
 Rythmeo 0.2.0
 
 L'application s'appelle désormais Rythmeo. Réglages et sauvegardes automatiques de la version 0.1.0 sont repris.

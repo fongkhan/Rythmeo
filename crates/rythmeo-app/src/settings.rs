@@ -22,6 +22,7 @@ pub struct Settings {
     pub shot_gap_ms: u32,
     /// Demander le rôle à chaque nouvelle phrase, comme l'original.
     pub ask_role: bool,
+    pub waveform: bool,
     /// Position et taille de l'écran de contrôle.
     pub control_rect: Option<[f32; 4]>,
 }
@@ -45,6 +46,7 @@ impl Default for Settings {
             export_dir: None,
             shot_gap_ms: 200,
             ask_role: true,
+            waveform: true,
             control_rect: None,
         }
     }
