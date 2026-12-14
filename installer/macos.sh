@@ -33,6 +33,7 @@ cat > "$app/Contents/Info.plist" <<END
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>NSMicrophoneUsageDescription</key><string>Rythmeo enregistre les voix de doublage, à votre demande.</string>
   <key>CFBundleName</key><string>Rythmeo</string>
   <key>CFBundleDisplayName</key><string>Rythmeo</string>
   <key>CFBundleIdentifier</key><string>io.github.fongkhan.rythmeo</string>

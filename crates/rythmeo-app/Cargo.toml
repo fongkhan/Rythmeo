@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 rythmeo-core = { path = "../rythmeo-core" }
 rythmeo-media = { path = "../rythmeo-media" }
+rythmeo-ddd = { path = "../rythmeo-ddd" }
 eframe = { version = "0.31", features = ["persistence"] }
 rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
@@ -36,4 +37,5 @@ block2 = "0.6"
 winresource = "0.1"
 
 [dev-dependencies]
+rythmeo-ddd = { path = "../rythmeo-ddd", features = ["fake"] }
 egui_kittest = { version = "0.31", features = ["eframe", "wgpu"] }

@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<detx copyright="Rythmeo" xmlns:ddd="urn:ddd:detx:1">
+
+  <header>
+    <cappella version="rythmeo-0.6.0"/>
+    <title>Le Phare</title>
+    <detector firstname="Dana"/>
+    <videofile timestamp="10:00:00:00"/>
+    <last_position timecode="10:00:00:00" track="0"/>
+  </header>
+  <roles>
+    <role color="#1F5FBF" description="la gardienne" gender="female" id="alba" name="Alba"/>
+    <role color="#C02B2B" description="le voisin" gender="male" id="bruno" name="Bruno"/>
+  </roles>
+  <body>
+    <loop timecode="10:00:00:00" number="1"/>
+    <line role="alba" track="0" ddd:tmp="t1">
+      <lipsync timecode="10:00:02:00" type="in_open"/>
+      <text>Tu entends ce </text>
+      <lipsync timecode="10:00:02:18" type="mpb"/>
+      <text>bruit, là-bas ?</text>
+      <lipsync timecode="10:00:04:10" type="out_open"/>
+    </line>
+    <line role="bruno" track="1" ddd:tmp="t2">
+      <lipsync timecode="10:00:05:00" type="in_close"/>
+      <text>Bof. C'est le </text>
+      <lipsync timecode="10:00:05:20" type="fvr"/>
+      <text>vent dans les volets.</text>
+      <lipsync timecode="10:00:07:12" type="out_close"/>
+    </line>
+    <line role="bruno" track="1" type="reac" ddd:tmp="t3">
+      <lipsync timecode="10:00:08:00" type="in_open"/>
+      <text>(rire)</text>
+      <lipsync timecode="10:00:08:20" type="out_open"/>
+    </line>
+    <shot timecode="10:00:10:05"/>
+    <loop timecode="10:00:12:00" number="2"/>
+    <line role="alba" track="0" voice="off" ddd:tmp="t4">
+      <lipsync timecode="10:00:13:00" type="in_open"/>
+      <lipsync timecode="10:00:13:20" type="a" link="off"/>
+      <text>Alors ferme-les, je t'en prie.</text>
+      <lipsync timecode="10:00:15:05" type="out_close"/>
+    </line>
+  </body>
+</detx>

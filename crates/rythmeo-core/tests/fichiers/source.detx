@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<detx copyright="Chinkel S.A., 2007-2011"><header><cappella version="3.7.0"/>
+<title>Essai</title><title2/><episode number="4" season="1" title="Pilote" title2=""/>
+<first-author name="Dupont" firstname="Jeanne"/><notes>une note</notes>
+<videofile timestamp="01:00:00:00">C:\films\a &amp; b.mov</videofile>
+<last_position timecode="01:00:10:05" track="2"/></header>
+<roles><role color="#FF8000" description="héros" gender="female" id="zoe" name="Zoé"><image>QUJD</image></role>
+<role color="#000000" gender="male" id="bob" name="Bob"/></roles>
+<bookmarks><bookmark><tc>01:00:00:10</tc><label>ici &amp; là</label></bookmark></bookmarks>
+<body><loop timecode="01:00:00:00" number="0"/><shot timecode="01:00:02:00"/>
+<line role="zoe" track="1" voice="off"><lipsync timecode="01:00:01:00" type="in_open"/><text>Bon</text>
+<lipsync timecode="01:00:01:10" type="mpb"/><lipsync timecode="01:00:01:12" type="bizarre" link="off"/><text>jour</text><br/><text> &lt;toi&gt;</text>
+<lipsync timecode="01:00:02:00" type="out_close"/></line>
+<line role="inconnu" track="3" type="reac"><lipsync timecode="01:00:05:00" type="in_close"/><text>ah</text></line></body></detx>

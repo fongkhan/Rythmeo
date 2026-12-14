@@ -16,6 +16,8 @@ pub enum Cmd {
     ToggleText, ToggleGrid, ToggleWave, Fullscreen, Zoom(f32), Deinterlace, HighQuality, ControlScreen, Tablets, ActorScreen(Option<usize>), ActorOff, ActorAtStart, ActorImage, ActorRole(Option<String>), ActorZoom(f32),
     SwapAudio, Volume(f32), Mute, Shortcuts, About, FindNext, AudioTrack(usize), OptimizeVideo, ClearCache, Notes, Website, Updates, CheckUpdates,
     Reaction(char),
+    VoicePanel, Record, HearTakes, ExportVoices, ExportMockup, ImportTakes,
+    DddAccount, DddSend, DddWorks, Hear(crate::ddd::Heard),
 }
 
 const SHUTTLE: [f64; 7] = [0.125, 0.25, 0.5, 0.75, 1.0, 3.0, 10.0];
@@ -47,6 +49,7 @@ pub fn shortcut(key: Key, m: Modifiers, edit: bool) -> Option<Cmd> {
         (Key::D, true, false, false) => Mark,
         (Key::U, true, false, false) => Off,
         (Key::R, true, false, false) => Roles,
+        (Key::R, true, true, false) => Record,
         (Key::G, true, false, false) => Goto,
         (Key::M, true, false, false) => Mute,
         (Key::Backspace, false, false, true) => Undo,
@@ -161,7 +164,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
         ("Exporter script et croisillé", "Ctrl + E"), ("Exporter les sous-titres", "Ctrl + Maj + E"),
     ]),
     ("Navigation", &[
-        ("Lecture / Pause", "↑ ou Espace"), ("Lecture arrière / Pause", "↓"), ("Lire en boucle la phrase ou la boucle", "K"), ("Image précédente / suivante", "Alt + ← / →"),
+        ("Lecture / Pause", "↑ ou Espace"), ("Lecture arrière / Pause", "↓"), ("Lire en boucle la phrase ou la boucle", "K"), ("Enregistrer une voix / Arrêter", "Ctrl + Maj + R"), ("Image précédente / suivante", "Alt + ← / →"),
         ("Signe précédent / suivant", "← / →"), ("Phrase précédente / suivante", "F9 / F10"),
         ("… du rôle courant", "Ctrl + F9 / F10"), ("Boucle précédente / suivante", "F11 / F12"),
         ("Aller au timecode", "Ctrl + G"), ("Marquer la position", "Ctrl + D"),

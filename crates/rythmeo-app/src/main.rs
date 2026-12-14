@@ -4,6 +4,7 @@ mod app;
 #[cfg(windows)]
 mod association;
 mod command;
+mod ddd;
 mod dialogs;
 mod files;
 mod icon;
@@ -11,6 +12,7 @@ mod icon;
 mod mac;
 mod monitors;
 mod package;
+mod rec;
 mod remote;
 mod rythmo;
 mod settings;

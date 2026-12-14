@@ -2,11 +2,17 @@
 
 pub mod audio;
 pub mod bwf;
+pub mod dub;
+pub mod extract;
+pub mod mic;
 pub mod probe;
+pub mod qc;
 pub mod shots;
 pub mod source;
 pub mod subs;
+pub mod takes;
 pub mod video;
+pub mod voices;
 pub mod wave;
 
 use std::path::PathBuf;

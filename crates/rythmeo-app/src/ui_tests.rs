@@ -900,6 +900,895 @@ fn actor_screen() {
     h.state_mut().run(Cmd::ActorOff, &ctx);
 }
 
+/// Deux rôles et deux phrases au début du document, pour enregistrer des voix.
+fn dubbing(h: &mut H) -> i64 {
+    let t0 = h.state().doc.header.timestamp;
+    let roles = [h.state_mut().doc.add_role("Zoé").unwrap(), h.state_mut().doc.add_role("Malo").unwrap()];
+    for (k, (from, to)) in [(50, 75), (100, 125)].into_iter().enumerate() {
+        let text = ["Tu as entendu ?", "Rien du tout."][k];
+        h.state_mut().doc.lines.push(rythmeo_core::Line {
+            role: Some(roles[k].clone()), text: text.into(),
+            signs: vec![
+                rythmeo_core::Sign { frame: t0 + from, kind: SignKind::InOpen, anchor: None },
+                rythmeo_core::Sign { frame: t0 + to, kind: SignKind::OutOpen, anchor: Some(text.chars().count()) },
+            ],
+            ..Default::default()
+        });
+    }
+    h.state_mut().doc.add_loop(t0 + 40).unwrap();
+    h.state_mut().settings.rec_countdown = false;
+    h.state_mut().settings.rec_beep = false;
+    h.state_mut().settings.rec_preroll = 0.5;
+    h.state_mut().rec.mic = Some(rythmeo_media::mic::Mic::fake(48000));
+    h.state_mut().rec.panel = true;
+    t0
+}
+
+/// Alimente le micro pendant une prise ; un claquement marque l'instant où la bande atteint `click` secondes.
+fn record(h: &mut H, click: f64, until: f64) {
+    let ctx = h.ctx.clone();
+    h.state_mut().run(Cmd::Record, &ctx);
+    let (t, mut sent, mut done) = (Instant::now(), Instant::now(), false);
+    while h.state().rec.busy() {
+        assert!(t.elapsed() < Duration::from_secs(15), "prise sans fin");
+        std::thread::sleep(Duration::from_millis(5));
+        let now = Instant::now();
+        let n = ((now - sent).as_secs_f64() * 48000.0) as usize;
+        let mut b = vec![0.0f32; n];
+        let film = h.state().film_time(h.state().transport.pos);
+        if !done && film >= click && h.state().rec.rolling() {
+            done = true;
+            if let Some(x) = b.last_mut() {
+                *x = 0.9;
+            }
+        }
+        h.state().rec.mic.as_ref().unwrap().feed(sent, b);
+        sent = now;
+        h.step();
+        if film > until && h.state().rec.rolling() {
+            key(h, Key::Escape, Modifiers::NONE);
+        }
+    }
+    while !h.state().rec.ready() {
+        assert!(t.elapsed() < Duration::from_secs(25), "prise jamais écrite");
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
+}
+
+#[test]
+fn ddd_marks_follow_cuts_but_not_copies() {
+    let p = dir().join("marques.detx");
+    std::fs::write(&p, "<detx xmlns:ddd=\"urn:essai\" ddd:export=\"x_1\"><header><videofile timestamp=\"01:00:00:00\"/></header><roles/><body>        <line track=\"0\" ddd:id=\"a\"><lipsync timecode=\"01:00:01:00\" type=\"in_open\"/><text>un</text><lipsync timecode=\"01:00:02:00\" type=\"out_open\"/></line></body></detx>").unwrap();
+    let mut h = harness(None);
+    h.state_mut().open_path(&p);
+    let t0 = h.state().doc.header.timestamp;
+    let ids = |h: &H| -> Vec<Option<String>> { h.state().doc.lines.iter().map(|l| l.ddd.as_ref().and_then(|d| d.id.clone())).collect() };
+    let a = Some("a".to_string());
+    h.state_mut().track = 0;
+    let ctx = h.ctx.clone();
+    h.state_mut().goto(t0 + 30);
+    h.state_mut().run(Cmd::Copy, &ctx);
+    h.state_mut().goto(t0 + 200);
+    h.state_mut().run(Cmd::Paste, &ctx);
+    assert_eq!(ids(&h), [a.clone(), None], "une copie est une autre phrase");
+    h.state_mut().goto(t0 + 30);
+    h.state_mut().run(Cmd::Cut, &ctx);
+    h.state_mut().goto(t0 + 400);
+    h.state_mut().run(Cmd::Paste, &ctx);
+    assert_eq!(ids(&h), [None, a.clone()], "coupée puis collée, elle est déplacée");
+    h.state_mut().run(Cmd::Undo, &ctx);
+    h.state_mut().run(Cmd::Undo, &ctx);
+    assert_eq!(ids(&h), [a.clone(), None]);
+    h.state_mut().goto(t0 + 600);
+    h.state_mut().run(Cmd::Paste, &ctx);
+    assert_eq!(ids(&h), [a.clone(), None, None], "la coupe annulée garde la marque à sa place");
+    // Dans un autre document, l'identifiant ne suit que si les deux viennent du même envoi.
+    for (export, kept) in [("x_2", None), ("x_1", a)] {
+        let q = dir().join("marques2.detx");
+        std::fs::write(&q, std::fs::read_to_string(&p).unwrap().replace("x_1", export).replace("ddd:id=\"a\"", "ddd:id=\"z\"")).unwrap();
+        h.state_mut().dirty = false;
+        h.state_mut().open_path(&p);
+        h.state_mut().goto(t0 + 30);
+        h.state_mut().run(Cmd::Cut, &ctx);
+        h.state_mut().dirty = false;
+        h.state_mut().open_path(&q);
+        h.state_mut().goto(t0 + 400);
+        h.state_mut().run(Cmd::Paste, &ctx);
+        assert_eq!(ids(&h), [Some("z".to_string()), kept]);
+        h.state_mut().dirty = false;
+    }
+    h.state_mut().open_path(&p);
+    h.state_mut().goto(t0 + 400);
+    h.state().write_backup().unwrap();
+    let backup = std::fs::read_dir(crate::settings::autosave_dir()).unwrap().flatten().map(|e| e.path())
+        .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("marques")).unwrap();
+    let t = std::fs::read_to_string(backup).unwrap();
+    assert!(t.contains("ddd:export=\"x_1\"") && t.matches("ddd:id=").count() == 1, "{t}");
+}
+
+#[test]
+fn voices_are_recorded_placed_and_kept() {
+    use rythmeo_media::takes::{side_of, State, Status};
+    let mut h = harness(None);
+    if let Some(v) = video() {
+        open_media(&mut h, &v);
+        wait_video(&mut h);
+    } else {
+        h.state_mut().goto(90000);
+        h.state_mut().doc.header.timestamp = 90000;
+    }
+    let t0 = dubbing(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().goto(t0 + 60);
+    record(&mut h, 2.0, 99.0);
+    let t = h.state().rec.takes[0].clone();
+    assert!(t.kept && t.role_name == "Zoé" && t.number == 1, "{t:?}");
+    assert!((t.from, t.to) == (2.0, 3.0) && (1.8..2.6).contains(&t.duration()), "{t:?}");
+    let sound = h.state().rec.store.as_ref().unwrap().sound(&t);
+    let at = t.start + sound.iter().position(|x| *x > 0.5).expect("claquement") as f64 / 48000.0;
+    assert!((at - 2.0).abs() < 0.08, "la voix tombe à {at}");
+    let after = h.state().doc.lines.len();
+    // Deuxième prise, interrompue ; les commandes du document attendent.
+    h.state_mut().goto(t0 + 60);
+    h.state_mut().run(Cmd::Record, &ctx);
+    h.state_mut().run(Cmd::DeleteLine, &ctx);
+    assert_eq!(h.state().doc.lines.len(), after);
+    h.state_mut().stop_record();
+    h.state_mut().goto(t0 + 60);
+    record(&mut h, 2.0, 2.4);
+    let second = h.state().rec.takes.iter().find(|x| x.id != t.id && x.state == State::Ready).expect("seconde prise").clone();
+    assert!(!second.kept && second.duration() < t.duration());
+    shot(&mut h, "voix");
+    // Écoute, choix, corbeille.
+    h.state_mut().play_take(&second.id);
+    assert!(h.state().transport.playing() && h.state().sound_plan(1.0).1.is_some());
+    h.state_mut().stop();
+    h.step();
+    assert!(h.state().rec.solo.is_none());
+    {
+        let s = h.state_mut().rec.store.as_mut().unwrap();
+        s.keep(&second.id, true).unwrap();
+        s.set_status(&second.id, Status::Approved).unwrap();
+        s.trash(&t.id, true).unwrap();
+    }
+    h.state_mut().rec.refresh();
+    assert_eq!(h.state().rec.kept().len(), 1);
+    assert!(h.state().line_voice(0) == Some(true) && h.state().line_voice(1).is_none());
+    h.step();
+    // Enregistré, puis rouvert : les prises suivent.
+    let file = dir().join("voix.detx");
+    std::fs::write(&file, detx::store(&h.state().doc, "test")).unwrap();
+    h.state_mut().path = Some(file.clone());
+    h.state_mut().takes_saved();
+    h.state_mut().close_takes();
+    assert!(side_of(&file).exists() && h.state().rec.takes.is_empty());
+    h.state_mut().open_path(&file);
+    let wait = Instant::now();
+    while !h.state().rec.ready() {
+        assert!(wait.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
+    let again = h.state().rec.kept();
+    assert!(again.len() == 1 && again[0].id == second.id && again[0].status == Status::Approved);
+    h.step();
+    h.state_mut().close_takes();
+}
+
+#[test]
+fn loops_are_recorded_for_one_role() {
+    let mut h = harness(None);
+    h.state_mut().doc.header.timestamp = 90000;
+    h.state_mut().goto(90060);
+    let t0 = dubbing(&mut h);
+    h.state_mut().goto(t0 + 60);
+    h.state_mut().rec.by_loop = true;
+    let t = h.state().target().unwrap();
+    assert_eq!((t.name.as_str(), t.from, t.to, t.parts.len()), ("Zoé", 1.6, 5.0, 1));
+    h.state_mut().goto(t0 + 10);
+    assert!(h.state().target().is_err());
+    h.state_mut().rec.by_loop = false;
+    assert_eq!(h.state().target().unwrap().label, "Tu as entendu ?", "la phrase qui arrive");
+    // Décompte : rien n'est enregistré si on l'arrête.
+    h.state_mut().settings.rec_countdown = true;
+    let ctx = h.ctx.clone();
+    h.state_mut().run(Cmd::Record, &ctx);
+    h.step();
+    assert!(h.state().rec.busy() && !h.state().rec.rolling());
+    shot(&mut h, "decompte");
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(!h.state().rec.busy() && h.state().rec.store.is_none());
+    // Sans micro, un message et rien d'autre.
+    h.state_mut().rec.mic = None;
+    h.state_mut().run(Cmd::Record, &ctx);
+    assert!(!h.state().rec.busy());
+}
+
+/// Attend une condition en faisant vivre l'interface.
+fn until(h: &mut H, what: &str, mut f: impl FnMut(&mut H) -> bool) {
+    let t = Instant::now();
+    while !f(h) {
+        assert!(t.elapsed() < Duration::from_secs(30), "jamais arrivé : {what} {} {:?} {:?}", h.state().send_stage(), h.state().work_errors(), h.state().status());
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
+    h.step();
+}
+
+/// Rythmeo connecté à un faux DDD, avec le film d'essai et deux phrases.
+fn linked(film: &str) -> Option<(H, rythmeo_ddd::fake::Server, std::sync::Arc<std::sync::Mutex<rythmeo_ddd::fake::Ddd>>)> {
+    linked_film(film, &[])
+}
+
+/// `more` : ce que FFmpeg ajoute au film.
+fn linked_film(film: &str, more: &[&str]) -> Option<(H, rythmeo_ddd::fake::Server, std::sync::Arc<std::sync::Mutex<rythmeo_ddd::fake::Ddd>>)> {
+    let v = video()?;
+    // Un film propre à chaque essai : les résultats se gardent par empreinte.
+    let own = dir().join(film).with_extension("mkv");
+    let done = std::process::Command::new(rythmeo_media::tool("ffmpeg")).args(["-v", "error", "-y", "-i"]).arg(v)
+        .args(["-map", "0:V", "-map", "0:a", "-c", "copy", "-metadata"]).arg(format!("title={film}")).args(more).arg(&own).status().unwrap();
+    assert!(done.success());
+    let (server, ddd) = rythmeo_ddd::fake::Ddd::start();
+    let mut h = harness(None);
+    open_media(&mut h, &own);
+    wait_video(&mut h);
+    dubbing(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().run(Cmd::DddAccount, &ctx);
+    h.step();
+    shot(&mut h, "ddd-connexion");
+    h.state_mut().begin_login(server.origin().as_str());
+    until(&mut h, "le code", |h| h.state().login_code().is_some());
+    assert_eq!(h.state().login_code().as_deref(), Some("BDFH-KMPR"));
+    shot(&mut h, "ddd-code");
+    assert!(h.state().settings.ddd_account.is_empty());
+    ddd.lock().unwrap().typed = true;
+    let mut asked = false;
+    until(&mut h, "la connexion", |h| {
+        if !asked {
+            shot(h, "ddd-compte-a-confirmer");
+            asked = h.state_mut().confirm_login();
+        }
+        h.state().plan_shown().is_some()
+    });
+    assert_eq!(h.state().settings.ddd_account, "alba");
+    assert_eq!(h.state().plan_shown(), Some(("Studio".into(), Some(250.0))));
+    shot(&mut h, "ddd-compte");
+    let saved = std::fs::read_to_string(dir().join("data/settings.json")).unwrap();
+    assert!(saved.contains("alba") && !saved.contains("ddda_") && !saved.contains(rythmeo_ddd::fake::ACCESS), "aucun jeton dans les réglages");
+    h.state_mut().dialog = None;
+    Some((h, server, ddd))
+}
+
+#[test]
+fn an_attachment_stays_here() {
+    dir();
+    let font = dir().join("police.txt");
+    std::fs::write(&font, "POLICE-JOINTE").unwrap();
+    let Some((mut h, _s, ddd)) = linked_film("Avec police", &["-attach", font.to_str().unwrap(), "-metadata:s:t", "mimetype=text/plain"]) else { return };
+    let ctx = h.ctx.clone();
+    let source = h.state().video.as_ref().unwrap().source.clone();
+    assert!(rythmeo_media::extract::has_attachments(&source));
+    h.state_mut().run(Cmd::DddSend, &ctx);
+    until(&mut h, "les projets", |h| h.state().send_stage() == "choix 2");
+    shot(&mut h, "ddd-envoi-piece-jointe");
+    h.state_mut().send_next(5);
+    until(&mut h, "la vidéo", |h| h.state().send_stage() == "prete");
+    let sent: Vec<u8> = ddd.lock().unwrap().sends[0].parts.values().flatten().copied().collect();
+    let got = dir().join("recu.mkv");
+    std::fs::write(&got, &sent).unwrap();
+    let has = |t: &str| sent.windows(t.len()).any(|w| w == t.as_bytes());
+    assert!(!rythmeo_media::extract::has_attachments(&got) && !has("POLICE-JOINTE") && !has("Avec police"));
+    assert!(rythmeo_media::probe::probe_video(&got).unwrap().has_audio && rythmeo_media::extract::has_attachments(&source), "le fichier source est intact");
+    h.state_mut().dialog = None;
+    unlink(&mut h);
+}
+
+/// Remet les réglages comme avant, pour les autres essais.
+fn unlink(h: &mut H) {
+    let s = &mut h.state_mut().settings;
+    (s.ddd_account, s.ddd_voices, s.ddd_auto_analyse) = Default::default();
+    s.set_ddd_site("");
+    s.save();
+}
+
+#[test]
+fn ddd_is_never_contacted_unasked() {
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    assert_eq!(h.state().settings.ddd_site(), rythmeo_ddd::SITE);
+    for c in [Cmd::DddSend, Cmd::DddWorks] {
+        h.state_mut().run(c, &ctx);
+        for _ in 0..5 {
+            h.step();
+        }
+        h.state_mut().dialog = None;
+    }
+    h.state_mut().run(Cmd::DddAccount, &ctx);
+    h.step();
+    h.state_mut().begin_login("http://ailleurs.example");
+    h.step();
+    assert!(h.state().login_code().is_none() && h.state().settings.ddd_site() == rythmeo_ddd::SITE, "https seulement");
+    h.state_mut().dialog = None;
+}
+
+#[test]
+fn a_dead_sound_output_is_reopened() {
+    if rythmeo_media::audio::AudioOut::new().is_err() {
+        return;
+    }
+    let Some(v) = video() else { return };
+    let mut h = harness(None);
+    h.state_mut().set_video(&v, true);
+    settle(&mut h);
+    let alive = |h: &H| h.state().audio.as_ref().is_some_and(|a| !a.lost());
+    // À l'arrêt : la lecture suivante la rouvre.
+    h.state().audio.as_ref().unwrap().simulate_loss();
+    assert!(!alive(&h));
+    h.state_mut().play(1.0);
+    assert!(alive(&h));
+    // En pleine lecture : elle revient, et la lecture ne recule pas.
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+    }
+    let before = h.state().transport.pos;
+    h.state().audio.as_ref().unwrap().simulate_loss();
+    h.step();
+    assert!(alive(&h) && h.state().transport.playing());
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+    }
+    assert!(h.state().transport.pos > before, "{} {before}", h.state().transport.pos);
+    assert!(h.state().audio.as_ref().unwrap().elapsed().is_some(), "le son s'entend de nouveau");
+    h.state_mut().stop();
+}
+
+#[test]
+fn a_film_longer_than_the_plan_allows_is_announced() {
+    let Some((mut h, _server, ddd)) = linked("Film") else { return };
+    let ctx = h.ctx.clone();
+    h.state_mut().run(Cmd::DddSend, &ctx);
+    until(&mut h, "les projets", |h| h.state().send_stage() == "choix 2");
+    assert_eq!(h.state().send_warning(), None, "sans limite, rien à dire");
+    h.state_mut().dialog = None;
+    h.state_mut().ddd_send_reset();
+    ddd.lock().unwrap().video_minutes = Some(0.001);
+    h.state_mut().run(Cmd::DddSend, &ctx);
+    until(&mut h, "les projets", |h| h.state().send_stage() == "choix 2");
+    let w = h.state().send_warning().unwrap();
+    assert!(w.contains("L'offre Studio permet des vidéos de 0.001 min") && w.contains("DDD refusera"), "{w}");
+}
+
+#[test]
+fn a_failed_media_preparation_stops_and_can_be_relaunched() {
+    let Some((mut h, _server, ddd)) = linked("Film") else { return };
+    let ctx = h.ctx.clone();
+    h.state_mut().run(Cmd::DddSend, &ctx);
+    until(&mut h, "les projets", |h| h.state().send_stage() == "choix 2");
+    h.state_mut().send_next(5);
+    until(&mut h, "la vidéo", |h| h.state().send_stage() == "prete");
+    h.state_mut().send_next(5);
+    until(&mut h, "l'aperçu", |h| h.state().send_stage() == "accord 0");
+    ddd.lock().unwrap().media_fail = Some("separation_echouee");
+    h.state_mut().send_next(5);
+    until(&mut h, "l'échec", |h| h.state().send_stage().starts_with("echec"));
+    let t = h.state().send_stage();
+    assert!(t.contains("n'a pas abouti sur DDD : La séparation de la voix et du fond a échoué."), "{t}");
+    assert!(h.state().doc.export_id().is_some(), "la détection, elle, est arrivée");
+    shot(&mut h, "ddd-medias-echec");
+    h.state_mut().send_again();
+    until(&mut h, "la fin", |h| h.state().send_stage().contains("est prête sur DDD"));
+    assert_eq!(ddd.lock().unwrap().videos[0].status, "ready");
+}
+
+#[test]
+fn a_film_and_its_detection_reach_ddd() {
+    let Some((mut h, server, ddd)) = linked("Film très secret") else { return };
+    let ctx = h.ctx.clone();
+    // Une modification d'avant l'envoi, à annuler après.
+    h.state_mut().edit(|d| {
+        d.insert_text(0, 0, "Dis, ");
+        Ok(())
+    });
+    h.state_mut().run(Cmd::DddSend, &ctx);
+    until(&mut h, "les projets", |h| h.state().send_stage() == "choix 2");
+    shot(&mut h, "ddd-envoi");
+    h.state_mut().send_next(5);
+    until(&mut h, "la vidéo", |h| h.state().send_stage() == "prete");
+    {
+        let d = ddd.lock().unwrap();
+        let sent: Vec<u8> = d.sends[0].parts.values().flatten().copied().collect();
+        assert_eq!(sent, std::fs::read(&h.state().video.as_ref().unwrap().source).unwrap(), "le fichier source, à l'octet");
+        assert!(d.sends[0].name == "video.mkv" && d.videos.len() == 1 && d.sends[0].state == "consomme");
+    }
+    // Aperçu abandonné : le document redevient ce qu'il était.
+    let before = h.state().doc.clone();
+    h.state_mut().send_next(5);
+    until(&mut h, "l'aperçu", |h| h.state().send_stage() == "accord 0");
+    assert_ne!(h.state().doc, before);
+    key_escape(&mut h);
+    assert!(h.state().doc == before && h.state().send_stage() == "prete");
+    h.state_mut().run(Cmd::DddSend, &ctx);
+    h.state_mut().send_next(5);
+    until(&mut h, "l'aperçu", |h| h.state().send_stage() == "accord 0");
+    shot(&mut h, "ddd-accord");
+    h.state_mut().send_next(5);
+    until(&mut h, "la fin", |h| h.state().send_stage().contains("est prête sur DDD"));
+    shot(&mut h, "ddd-fini");
+    {
+        let d = ddd.lock().unwrap();
+        let t = &d.videos[0].detx;
+        assert!(t.contains("xmlns:ddd=\"urn:ddd:detx:1\"") && t.contains("ddd:tmp=\"t2\"") && !t.contains("ddd:id") && !t.contains("ddd:export"), "{t}");
+        assert!(!t.contains("secret") && !t.contains("<audiofile>") && d.videos[0].separated == Some(true));
+    }
+    assert!(server.seen().iter().all(|q| !String::from_utf8_lossy(&q.body).contains("très secret") || q.method == "PUT"));
+    h.state_mut().dialog = None;
+    let ids = |h: &H| -> Vec<String> { h.state().doc.lines.iter().map(|l| l.ddd.clone().unwrap().id.unwrap()).collect() };
+    let mine = ids(&h);
+    assert!(h.state().dirty && h.state().doc.export_id() == Some("x_0000000000000000000812") && mine[0] != mine[1]);
+    h.state_mut().run(Cmd::Undo, &ctx);
+    assert!(h.state().doc.lines[0].text == "Tu as entendu ?" && ids(&h) == mine, "annuler ne perd pas les identifiants");
+    assert!(App::sent_links().contains(&(812, Some("x_0000000000000000000812".into()))));
+    // Déjà envoyé : seulement une nouvelle vidéo, d'un nouvel envoi.
+    h.state_mut().run(Cmd::DddSend, &ctx);
+    until(&mut h, "les projets", |h| h.state().send_stage() == "choix 2");
+    h.state_mut().send_next(5);
+    until(&mut h, "le doublon", |h| h.state().send_stage() == "deja 812");
+    shot(&mut h, "ddd-deja");
+    h.state_mut().send_next(5);
+    until(&mut h, "la seconde", |h| h.state().send_stage() == "prete");
+    assert_eq!(ddd.lock().unwrap().videos.len(), 2);
+    unlink(&mut h);
+}
+
+fn key_escape(h: &mut H) {
+    h.press_key(Key::Escape);
+    h.step();
+    h.step();
+}
+
+#[test]
+fn a_failed_detection_keeps_the_video() {
+    let Some((mut h, _s, ddd)) = linked("Envoi manqué") else { return };
+    let ctx = h.ctx.clone();
+    h.state_mut().run(Cmd::DddSend, &ctx);
+    until(&mut h, "les projets", |h| h.state().send_stage() == "choix 2");
+    h.state_mut().send_next(5);
+    until(&mut h, "la vidéo", |h| h.state().send_stage() == "prete");
+    // Quelqu'un a rempli la vidéo entre-temps.
+    ddd.lock().unwrap().videos[0].detx = "x".into();
+    let before = h.state().doc.clone();
+    h.state_mut().send_next(5);
+    until(&mut h, "le refus", |h| h.state().send_stage().starts_with("echec"));
+    shot(&mut h, "ddd-refus");
+    assert!(h.state().send_stage().contains("déjà des répliques") && h.state().doc == before && !h.state().doc.is_marked());
+    // Rouvert : la vidéo créée n'est pas renvoyée.
+    ddd.lock().unwrap().videos[0].detx.clear();
+    let n = ddd.lock().unwrap().sends.len();
+    h.state_mut().run(Cmd::DddSend, &ctx);
+    until(&mut h, "les projets", |h| h.state().send_stage() == "choix 2");
+    h.state_mut().send_next(5);
+    until(&mut h, "la vidéo retrouvée", |h| h.state().send_stage() == "prete");
+    assert!(ddd.lock().unwrap().sends.len() == n && ddd.lock().unwrap().videos.len() == 1);
+    unlink(&mut h);
+}
+
+#[test]
+fn ddd_works_become_sounds_and_proposals() {
+    use crate::ddd::Heard;
+    use rythmeo_ddd::works::Kind;
+    let Some((mut h, server, ddd)) = linked("Traitements") else { return };
+    let ctx = h.ctx.clone();
+    // De vraies pistes à écouter.
+    let flac = |hz: u32| {
+        let p = dir().join(format!("{hz}.flac"));
+        assert!(std::process::Command::new(rythmeo_media::tool("ffmpeg")).args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("sine=f={hz}:d=12")]).arg(&p).status().unwrap().success());
+        std::fs::read(p).unwrap()
+    };
+    ddd.lock().unwrap().stems = Some((flac(500), flac(900)));
+    h.state_mut().run(Cmd::DddWorks, &ctx);
+    h.step();
+    shot(&mut h, "ddd-traitements");
+    ddd.lock().unwrap().crowded = true;
+    h.state_mut().work(Kind::Separation);
+    until(&mut h, "les places prises", |h| h.state().works_crowded() == Some(0));
+    shot(&mut h, "ddd-places");
+    let launches = |s: &rythmeo_ddd::fake::Server| s.seen().iter().filter(|q| q.method == "POST" && q.path.ends_with("/travaux")).count();
+    for _ in 0..20 {
+        h.step();
+    }
+    assert_eq!(launches(&server), 1, "rien n'est relancé tout seul");
+    ddd.lock().unwrap().crowded = false;
+    // Perdu sur DDD : il se relance, avec une clé neuve.
+    ddd.lock().unwrap().fail = Some("worker_perdu");
+    h.state_mut().work(Kind::Separation);
+    until(&mut h, "la perte", |h| h.state().work_relaunch() == Some(Kind::Separation));
+    ddd.lock().unwrap().fail = None;
+    h.state_mut().relaunch_work();
+    until(&mut h, "la séparation", |h| h.state().stems.is_some());
+    let keys: Vec<String> = server.seen().iter().filter(|q| q.method == "POST" && q.path.ends_with("/travaux")).filter_map(|q| q.header("idempotency-key").map(str::to_string)).collect();
+    assert!(keys.len() >= 3 && keys[keys.len() - 1] != keys[keys.len() - 2], "une clé neuve : {keys:?}");
+    h.state_mut().run(Cmd::DddWorks, &ctx);
+    until(&mut h, "les offres", |h| !h.state().ddd.busy());
+    shot(&mut h, "ddd-pistes");
+    h.state_mut().dialog = None;
+    {
+        let d = ddd.lock().unwrap();
+        assert!(d.sends[0].name == "audio.flac" && d.sends[0].nature == "audio");
+        let body: Vec<u8> = d.sends[0].parts.values().flatten().copied().collect();
+        assert!(body.starts_with(b"fLaC") && !body.windows(11).any(|w| w == b"Traitements"));
+    }
+    let vo = h.state().film_sound(false).unwrap();
+    for (heard, n) in [(Heard::Voice, 1), (Heard::Background, 1), (Heard::Both, 2), (Heard::Film, 1)] {
+        h.state_mut().run(Cmd::Hear(heard), &ctx);
+        let f = h.state().film_sound(false);
+        assert_eq!(h.state().film_inputs(f.clone(), 1.0).len(), n);
+        assert_eq!(f.unwrap() == vo, heard == Heard::Film);
+    }
+    h.state_mut().run(Cmd::Hear(Heard::Both), &ctx);
+    h.state_mut().play(1.0);
+    h.step();
+    h.state_mut().stop();
+    let sends = |s: &rythmeo_ddd::fake::Server| s.seen().iter().filter(|q| q.method == "POST" && q.path.ends_with("/envois")).count();
+    // Un envoi pour la séparation perdue, un pour sa relance.
+    assert_eq!(sends(&server), 2);
+    for kind in [Kind::Transcription, Kind::SonsDeVoix] {
+        h.state_mut().work(kind);
+    }
+    until(&mut h, "les textes", |h| !h.state().ddd.busy() && h.state().works_found().sounds.is_some() && h.state().works_found().transcripts.len() == 1);
+    assert_eq!(sends(&server), 2, "la voix séparée n'est pas renvoyée");
+    let t0 = h.state().doc.header.timestamp;
+    let found = h.state().works_found();
+    for file in [found.transcripts[0].1.clone(), found.sounds.clone().unwrap()] {
+        let n = h.state().doc.lines.len();
+        let d = h.state_mut().proposals_of(&file).unwrap();
+        h.state_mut().dialog = Some(d);
+        h.step();
+        shot(&mut h, "ddd-propositions");
+        assert_eq!(h.state().doc.lines.len(), n, "rien sans accord");
+        let Some(crate::dialogs::Dialog::Proposals(list)) = h.state_mut().dialog.take() else { panic!() };
+        h.state_mut().add_proposals(list);
+        assert_eq!(h.state().doc.lines.len(), n + 2);
+    }
+    let l = h.state().doc.lines.iter().find(|l| l.text == "Tu entends ce bruit ?").unwrap();
+    assert!((l.start() - t0 - 25).abs() <= 1 && (l.last_frame() - t0 - 63).abs() <= 1 && l.role.is_none(), "{l:?}");
+    let r = h.state().doc.lines.iter().find(|l| l.text == "(rire)").unwrap();
+    assert!((r.start() - t0 - 100).abs() <= 1 && r.reac && r.role.is_none());
+    // Déconnexion : DDD et le cache sont effacés, la session fermée.
+    let cache = h.state().stems.as_ref().unwrap().voice.clone();
+    h.state_mut().quit_ddd();
+    until(&mut h, "la déconnexion", |h| h.state().settings.ddd_account.is_empty());
+    let d = ddd.lock().unwrap();
+    assert!(d.closed && d.works.is_empty() && !cache.exists() && h.state().stems.is_none());
+    drop(d);
+    unlink(&mut h);
+}
+
+#[test]
+fn an_ended_plan_is_explained_and_lets_go() {
+    use rythmeo_ddd::works::Kind;
+    let Some((mut h, _s, ddd)) = linked("Offre finie") else { return };
+    let ctx = h.ctx.clone();
+    // Un type que DDD n'offre pas n'est pas montré.
+    ddd.lock().unwrap().hidden = vec!["sons_de_voix"];
+    h.state_mut().run(Cmd::DddWorks, &ctx);
+    until(&mut h, "les offres", |h| !h.state().ddd.busy());
+    assert_eq!(h.state().works_shown(), 2);
+    shot(&mut h, "ddd-types");
+    h.state_mut().dialog = None;
+    ddd.lock().unwrap().no_plan = true;
+    h.state_mut().run(Cmd::DddWorks, &ctx);
+    h.state_mut().work(Kind::Separation);
+    until(&mut h, "le refus", |h| h.state().work_errors().iter().any(|e| e.contains("Séparer")));
+    assert!(h.state().work_errors().iter().all(|e| e.contains("offre Studio, Pro")), "{:?}", h.state().work_errors());
+    shot(&mut h, "ddd-sans-offre");
+    h.state_mut().dialog = None;
+    h.state_mut().quit_ddd();
+    until(&mut h, "la déconnexion", |h| h.state().settings.ddd_account.is_empty());
+    assert!(ddd.lock().unwrap().closed && ddd.lock().unwrap().sends.is_empty());
+    unlink(&mut h);
+}
+
+#[test]
+fn a_lost_detection_is_found_again() {
+    let Some((mut h, server, ddd)) = linked("Réponse perdue") else { return };
+    let ctx = h.ctx.clone();
+    let file = dir().join("perdue.detx");
+    let imports = |s: &rythmeo_ddd::fake::Server| -> Vec<(String, Vec<u8>)> {
+        s.seen().iter().filter(|q| q.path.contains("import-detx?apercu=false")).map(|q| (q.header("idempotency-key").unwrap().to_string(), q.body.clone())).collect()
+    };
+    h.state_mut().run(Cmd::DddSend, &ctx);
+    until(&mut h, "les projets", |h| h.state().send_stage() == "choix 2");
+    h.state_mut().send_next(5);
+    until(&mut h, "la vidéo", |h| h.state().send_stage() == "prete");
+    h.state_mut().send_next(5);
+    until(&mut h, "l'aperçu", |h| h.state().send_stage() == "accord 0");
+    // DDD reçoit tout, mais aucune réponse n'arrive.
+    ddd.lock().unwrap().lose = vec!["import-detx"; 6];
+    h.state_mut().send_next(5);
+    until(&mut h, "la coupure", |h| h.state().send_stage().starts_with("echec"));
+    shot(&mut h, "ddd-reponse-perdue");
+    assert!(h.state().send_stage().contains("se retrouveront") && h.state().dirty && h.state().doc.is_marked() && !ddd.lock().unwrap().videos[0].detx.is_empty());
+    // Le document change, se ferme, et revient.
+    h.state_mut().dialog = None;
+    h.state_mut().edit(|d| {
+        d.insert_text(0, 0, "Dis, ");
+        Ok(())
+    });
+    std::fs::write(&file, detx::store(&h.state().doc, "test")).unwrap();
+    let wait = |h: &mut H, p: &std::path::Path| {
+        h.state_mut().open_path(p);
+        h.step();
+    };
+    // Un autre document du même film n'a pas droit à ces identifiants.
+    let other = dir().join("autre.detx");
+    let mut d = h.state().doc.clone();
+    d.lines.iter_mut().for_each(|l| l.ddd = None);
+    d.ddd = None;
+    d.lines.truncate(1);
+    std::fs::write(&other, detx::store(&d, "test")).unwrap();
+    for (p, ours) in [(&other, false), (&file, true)] {
+        wait(&mut h, p);
+        let own = dir().join("Réponse perdue.mkv");
+        if h.state().video.as_ref().is_none_or(|v| v.source != own) {
+            open_media(&mut h, &own);
+            wait_video(&mut h);
+        }
+        h.state_mut().ddd_send_reset();
+        h.state_mut().run(Cmd::DddSend, &ctx);
+        until(&mut h, "les projets", |h| h.state().send_stage() == "choix 2");
+        h.state_mut().send_next(5);
+        until(&mut h, "la vidéo", |h| h.state().send_stage() == "prete");
+        h.state_mut().send_next(5);
+        if ours {
+            until(&mut h, "les identifiants", |h| h.state().doc.export_id().is_some());
+        } else {
+            until(&mut h, "le refus", |h| h.state().send_stage().contains("Rouvrez le document"));
+            h.state_mut().dialog = None;
+        }
+    }
+    let all = imports(&server);
+    assert!(all.len() == 7 && all.iter().all(|x| *x == all[0]), "les mêmes octets, sous la même clé");
+    let ids: Vec<_> = h.state().doc.lines.iter().map(|l| l.ddd.as_ref().unwrap().id.clone().unwrap()).collect();
+    assert!(ids.len() == 2 && ids[0] != ids[1] && h.state().doc.lines[0].text.starts_with("Dis, ") && ddd.lock().unwrap().videos.len() == 1);
+    until(&mut h, "la fin", |h| h.state().send_stage().contains("est prête sur DDD"));
+    h.state_mut().dialog = None;
+    unlink(&mut h);
+}
+
+#[test]
+fn a_line_cut_during_the_send_keeps_its_id() {
+    let Some((mut h, _s, ddd)) = linked("Phrase coupée") else { return };
+    let ctx = h.ctx.clone();
+    let t0 = h.state().doc.header.timestamp;
+    // Coupée pendant l'aperçu, puis l'envoi abandonné : elle ne garde pas sa marque.
+    h.state_mut().run(Cmd::DddSend, &ctx);
+    until(&mut h, "les projets", |h| h.state().send_stage() == "choix 2");
+    h.state_mut().send_next(5);
+    until(&mut h, "la vidéo", |h| h.state().send_stage() == "prete");
+    h.state_mut().send_next(5);
+    until(&mut h, "l'aperçu", |h| h.state().send_stage() == "accord 0");
+    let line = h.state().doc.lines[0].clone();
+    h.state_mut().clip = Some((line, h.state().doc_number, None));
+    key_escape(&mut h);
+    assert!(h.state().clip.as_ref().unwrap().0.ddd.is_none());
+    // Réponse perdue : coupée entre-temps, elle retrouve son identifiant au collage.
+    h.state_mut().run(Cmd::DddSend, &ctx);
+    h.state_mut().send_next(5);
+    until(&mut h, "l'aperçu", |h| h.state().send_stage() == "accord 0");
+    ddd.lock().unwrap().lose = vec!["import-detx"; 6];
+    h.state_mut().send_next(5);
+    until(&mut h, "la coupure", |h| h.state().send_stage().starts_with("echec"));
+    h.state_mut().dialog = None;
+    let (start, track, text) = { let l = &h.state().doc.lines[0]; (l.start(), l.track, l.text.clone()) };
+    h.state_mut().goto(start);
+    h.state_mut().track = track;
+    h.state_mut().run(Cmd::Cut, &ctx);
+    assert_eq!(h.state().doc.lines.len(), 1);
+    h.state_mut().run(Cmd::DddSend, &ctx);
+    until(&mut h, "les projets", |h| h.state().send_stage() == "choix 2");
+    h.state_mut().send_next(5);
+    until(&mut h, "la vidéo", |h| h.state().send_stage() == "prete");
+    h.state_mut().send_next(5);
+    until(&mut h, "les identifiants", |h| h.state().doc.export_id().is_some());
+    until(&mut h, "la fin", |h| h.state().send_stage().contains("est prête sur DDD"));
+    h.state_mut().dialog = None;
+    h.state_mut().goto(t0 + 200);
+    h.state_mut().run(Cmd::Paste, &ctx);
+    let ids: Vec<_> = h.state().doc.lines.iter().map(|l| l.ddd.as_ref().and_then(|d| d.id.clone())).collect();
+    assert!(ids.len() == 2 && ids.iter().all(Option::is_some) && ids[0] != ids[1] && h.state().doc.lines.iter().any(|l| l.text == text), "{ids:?}");
+    unlink(&mut h);
+}
+
+#[test]
+fn a_lost_detection_is_given_up_after_a_day() {
+    let Some((mut h, _s, ddd)) = linked("Réponse oubliée") else { return };
+    let ctx = h.ctx.clone();
+    h.state_mut().run(Cmd::DddSend, &ctx);
+    until(&mut h, "les projets", |h| h.state().send_stage() == "choix 2");
+    h.state_mut().send_next(5);
+    until(&mut h, "la vidéo", |h| h.state().send_stage() == "prete");
+    h.state_mut().send_next(5);
+    until(&mut h, "l'aperçu", |h| h.state().send_stage() == "accord 0");
+    ddd.lock().unwrap().lose = vec!["import-detx"; 6];
+    h.state_mut().send_next(5);
+    until(&mut h, "la coupure", |h| h.state().send_stage().starts_with("echec"));
+    ddd.lock().unwrap().forget_keys();
+    h.state_mut().send_again();
+    h.state_mut().send_next(5);
+    until(&mut h, "le refus", |h| h.state().send_stage().contains("ne peuvent plus se retrouver"));
+    assert!(!h.state().doc.is_marked() && App::sent_links().iter().any(|l| l.1.is_none()));
+    h.state_mut().dialog = None;
+    unlink(&mut h);
+}
+
+#[test]
+fn takes_are_analysed_only_with_consent() {
+    let Some((mut h, server, ddd)) = linked("Prises") else { return };
+    let t0 = h.state().doc.header.timestamp;
+    let ctx = h.ctx.clone();
+    let asked = |s: &rythmeo_ddd::fake::Server| s.seen().iter().filter(|q| q.path.ends_with("analyses-de-prise")).count();
+    let idle = |h: &mut H| (0..20).for_each(|_| h.step());
+    // Au début de la séance, Rythmeo demande qui enregistre.
+    h.state_mut().goto(t0 + 60);
+    h.state_mut().run(Cmd::Record, &ctx);
+    h.step();
+    assert!(matches!(h.state().dialog, Some(crate::dialogs::Dialog::DddActor { record: true, .. })) && !h.state().rec.busy());
+    shot(&mut h, "ddd-qui-enregistre");
+    key_escape(&mut h);
+    h.state_mut().session(Some("Zoé"));
+    record(&mut h, 2.0, 99.0);
+    let t = h.state().rec.takes[0].clone();
+    assert_eq!(h.state().rec.actors[&t.id], "Zoé");
+    h.state_mut().ask_analysis(&t.id);
+    idle(&mut h);
+    assert!(matches!(&h.state().dialog, Some(crate::dialogs::Dialog::DddConsent { name, known: true, .. }) if name == "Zoé") && asked(&server) == 0, "sans accord, rien ne part");
+    shot(&mut h, "ddd-accord-voix");
+    key_escape(&mut h);
+    assert!(asked(&server) == 0 && h.state().settings.ddd_voices.is_empty());
+    h.state_mut().consent(Some(t.id.clone()), "Zoé");
+    until(&mut h, "l'analyse", |h| h.state().rec.analyses.contains_key(&t.id));
+    shot(&mut h, "ddd-analyse");
+    {
+        let d = ddd.lock().unwrap();
+        let (duration, words, len) = &d.takes[0];
+        assert!((*duration - 1.0).abs() < 1e-6 && words == "Tu as entendu ?" && (44 + 48_000 * 3..=44 + 72_000 * 3).contains(len), "{duration} {words} {len}");
+    }
+    // Déjà analysée : elle ne repart pas.
+    h.state_mut().ask_analysis(&t.id);
+    idle(&mut h);
+    assert_eq!(asked(&server), 1);
+    // Sans moteur : la prise reste, avec « Réessayer ».
+    h.state_mut().goto(t0 + 60);
+    record(&mut h, 2.0, 2.4);
+    let b = h.state().rec.takes.iter().find(|x| x.id != t.id).unwrap().id.clone();
+    ddd.lock().unwrap().analysis = Some((503, "moteur_indisponible"));
+    h.state_mut().ask_analysis(&b);
+    until(&mut h, "le refus", |h| matches!(h.state().analysis_of(&b), crate::ddd::Row::Retry(_, None)));
+    // Sans l'offre : les tarifs sont proposés.
+    ddd.lock().unwrap().no_plan = true;
+    h.state_mut().ask_analysis(&b);
+    until(&mut h, "l'offre qui manque", |h| matches!(h.state().analysis_of(&b), crate::ddd::Row::Retry(_, Some(u)) if u.ends_with("/fr/tarifs")));
+    shot(&mut h, "ddd-analyse-sans-offre");
+    ddd.lock().unwrap().no_plan = false;
+    // Sans minutes : les tarifs aussi, d'après l'en-tête et non le texte.
+    ddd.lock().unwrap().analysis = Some((402, "quota_atteint"));
+    h.state_mut().ask_analysis(&b);
+    until(&mut h, "les minutes qui manquent", |h| matches!(h.state().analysis_of(&b), crate::ddd::Row::Retry(_, Some(_))));
+    ddd.lock().unwrap().analysis = Some((422, "aucune_parole"));
+    h.state_mut().ask_analysis(&b);
+    until(&mut h, "le silence", |h| h.state().rec.analyses.contains_key(&b));
+    assert!(matches!(h.state().analysis_of(&b), crate::ddd::Row::Text(t) if t == "Aucune parole entendue"));
+    let nudges: Vec<_> = h.state().rec.takes.iter().map(|t| t.nudge).collect();
+    assert_eq!(nudges, [0, 0], "rien n'est déplacé");
+    // D'office : seulement la prise retenue, quand elle le devient.
+    h.state_mut().settings.ddd_auto_analyse = true;
+    let n = asked(&server);
+    h.state_mut().goto(t0 + 60);
+    record(&mut h, 2.0, 2.4);
+    idle(&mut h);
+    let c = h.state().rec.takes.iter().find(|x| x.id != t.id && x.id != b).unwrap().id.clone();
+    assert!(asked(&server) == n && !h.state().rec.takes.iter().any(|x| x.id == c && x.kept));
+    h.state_mut().with_store(|s| s.keep(&c, true));
+    h.state_mut().auto_analysis(&c);
+    until(&mut h, "l'analyse d'office", |h| h.state().rec.analyses.contains_key(&c));
+    // Un autre comédien : l'accord de Zoé ne vaut pas pour lui.
+    let n = asked(&server);
+    h.state_mut().session(Some("Marc"));
+    h.state_mut().goto(t0 + 60);
+    record(&mut h, 2.0, 2.4);
+    let m = h.state().rec.takes.iter().find(|x| h.state().rec.actors[&x.id] == "Marc").unwrap().id.clone();
+    h.state_mut().with_store(|s| s.keep(&m, true));
+    h.state_mut().auto_analysis(&m);
+    idle(&mut h);
+    assert!(asked(&server) == n && h.state().dialog.is_none(), "d'office, rien n'est demandé ni envoyé");
+    h.state_mut().goto(t0 + 60);
+    h.state_mut().session(Some("Zoé"));
+    record(&mut h, 2.0, 2.4);
+    let z = h.state().rec.takes.iter().find(|x| ![&t.id, &b, &c, &m].contains(&&x.id)).unwrap().id.clone();
+    h.state_mut().session(Some("Marc"));
+    h.state_mut().ask_analysis(&z);
+    idle(&mut h);
+    // L'accord suit la prise : celle de Zoé part pendant la séance de Marc.
+    until(&mut h, "la prise de Zoé", |h| h.state().rec.analyses.contains_key(&z));
+    assert!(asked(&server) == n + 1 && h.state().dialog.is_none());
+    h.state_mut().ask_analysis(&m);
+    h.step();
+    assert!(matches!(&h.state().dialog, Some(crate::dialogs::Dialog::DddConsent { name, .. }) if name == "Marc"));
+    key_escape(&mut h);
+    // Une prise au comédien inconnu ne part pas d'office ; demandée, elle pose la question.
+    h.state_mut().session(None);
+    h.state_mut().goto(t0 + 60);
+    record(&mut h, 2.0, 2.4);
+    let u = h.state().rec.takes.iter().find(|x| !h.state().rec.actors.contains_key(&x.id)).unwrap().id.clone();
+    h.state_mut().auto_analysis(&u);
+    idle(&mut h);
+    assert!(asked(&server) == n + 1 && h.state().dialog.is_none());
+    h.state_mut().ask_analysis(&u);
+    h.step();
+    assert!(matches!(&h.state().dialog, Some(crate::dialogs::Dialog::DddConsent { known: false, .. })));
+    key_escape(&mut h);
+    // Même pendant la séance de Zoé, déjà d'accord : son nom n'est pas mis à sa place.
+    h.state_mut().session(Some("Zoé"));
+    h.state_mut().ask_analysis(&u);
+    h.step();
+    assert!(matches!(&h.state().dialog, Some(crate::dialogs::Dialog::DddConsent { known: false, name, .. }) if name.is_empty()));
+    h.state_mut().consent(Some(u.clone()), "");
+    idle(&mut h);
+    assert!(asked(&server) == n + 1 && !h.state().rec.actors.contains_key(&u), "sans nom tapé, rien ne part");
+    h.state_mut().dialog = None;
+    // Accord retiré : rien ne part plus, même en automatique.
+    h.state_mut().session(Some("zoé"));
+    h.state_mut().withdraw_consent(" ZOÉ ");
+    h.state_mut().goto(t0 + 60);
+    record(&mut h, 2.0, 2.4);
+    let last = h.state().rec.takes.iter().max_by_key(|x| x.created).unwrap().id.clone();
+    h.state_mut().auto_analysis(&last);
+    h.state_mut().goto(t0 + 60);
+    record(&mut h, 2.0, 2.4);
+    idle(&mut h);
+    assert!(asked(&server) == n + 1 && h.state().settings.ddd_voices.is_empty() && h.state().dialog.is_none());
+    h.state_mut().close_takes();
+    assert!(h.state().rec.actor.is_none() && !h.state().rec.actor_asked, "une séance par document");
+    unlink(&mut h);
+}
+
+#[test]
+fn a_loop_is_analysed_line_by_line() {
+    let Some((mut h, server, ddd)) = linked("Boucle") else { return };
+    let t0 = h.state().doc.header.timestamp;
+    h.state_mut().session(Some("Zoé"));
+    // Une seconde phrase du rôle dans la boucle, plus loin.
+    let mut l = h.state().doc.lines[0].clone();
+    (l.track, l.text) = (1, "Dis ?".into());
+    (l.signs[0].frame, l.signs[1].frame, l.signs[1].anchor) = (t0 + 80, t0 + 95, Some(5));
+    h.state_mut().doc.lines.push(l);
+    h.state_mut().rec.by_loop = true;
+    h.state_mut().goto(t0 + 60);
+    record(&mut h, 2.0, 99.0);
+    let t = h.state().rec.takes[0].clone();
+    assert_eq!(t.parts.len(), 2);
+    h.state_mut().settings.ddd_voices = vec!["Zoé".into()];
+    ddd.lock().unwrap().analysis = Some((422, "aucune_parole"));
+    h.state_mut().ask_analysis(&t.id);
+    until(&mut h, "les deux lignes", |h| matches!(h.state().analysis_of(&t.id), crate::ddd::Row::Text(_)));
+    let crate::ddd::Row::Text(text) = h.state().analysis_of(&t.id) else { panic!() };
+    assert!(text.starts_with("Ligne 1 : Aucune parole entendue\nLigne 2 : Score 88"), "{text}");
+    let n = server.seen().iter().filter(|q| q.path.ends_with("analyses-de-prise")).count();
+    let d = ddd.lock().unwrap();
+    // La première ligne s'arrête au début de la suivante, 0,2 s après sa fin.
+    let first = server.seen().into_iter().find(|q| q.path.ends_with("analyses-de-prise")).and_then(|q| rythmeo_ddd::fake::part(&q, "prise")).unwrap().1.len();
+    assert!(first.abs_diff(44 + 57_600 * 3) <= 6, "{first}");
+    // La dernière va du début de la ligne à 0,5 s après sa fin.
+    assert!(n == 2 && (44 + 52_700 * 3..=44 + 52_900 * 3).contains(&d.takes[0].2) && d.takes.len() == 1 && (d.takes[0].0 - 0.6).abs() < 1e-6 && d.takes[0].1 == "Dis ?", "{:?}", d.takes);
+    drop(d);
+    h.state_mut().close_takes();
+    unlink(&mut h);
+}
+
 /// Captures de la fiche du Microsoft Store, sur une scène inventée :
 /// `RYTHMEO_SHOTS=dossier cargo test -p rythmeo-app store_shots -- --ignored`
 #[test]
@@ -967,4 +1856,24 @@ fn store_shots() {
     h.state_mut().dialog = None;
     h.state_mut().run(Cmd::Roles, &ctx);
     take(&mut h, "4-roles");
+    h.state_mut().dialog = None;
+    h.state_mut().rec.mic = Some(rythmeo_media::mic::Mic::fake(48000));
+    h.state_mut().rec.panel = true;
+    h.state_mut().settings.rec_countdown = false;
+    h.state_mut().track = 1;
+    h.state_mut().goto(t0 + 80);
+    record(&mut h, 2.8, 99.0);
+    let id = h.state().rec.takes[0].id.clone();
+    h.state_mut().rec.store.as_ref().unwrap().set_quality(&id, "", Some(-21.0), Some(-6.0)).unwrap();
+    h.state_mut().rec.refresh();
+    h.state_mut().run(Cmd::Record, &ctx);
+    let begun = Instant::now();
+    while begun.elapsed() < Duration::from_millis(2600) {
+        let wave = (0..480).map(|i| 0.2 * (i as f32 * 0.06).sin()).collect();
+        h.state().rec.mic.as_ref().unwrap().feed(Instant::now(), wave);
+        std::thread::sleep(Duration::from_millis(10));
+        h.step();
+    }
+    shot(&mut h, "5-voix");
+    h.state_mut().close_takes();
 }

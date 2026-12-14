@@ -38,6 +38,34 @@ pub struct Settings {
     pub actor_zoom: f32,
     /// Écran où ouvrir l'écran comédien au lancement.
     pub actor_at_start: Option<usize>,
+    /// Enregistrement des voix : micro (celui du système par défaut), entrée, retard non annoncé.
+    pub mic_name: Option<String>,
+    pub mic_channel: usize,
+    pub mic_latency_ms: i32,
+    /// Son du film pendant une prise : 0 VO, 1 VI, 2 rien.
+    pub rec_listen: u8,
+    /// Entendre les voix retenues des autres rôles pendant une prise.
+    pub rec_others: bool,
+    pub rec_countdown: bool,
+    pub rec_beep: bool,
+    /// Défilement avant la phrase, en secondes.
+    pub rec_preroll: f32,
+    pub rec_repeat: bool,
+    /// Amener les voix à −16 LUFS à l'écoute et à l'export.
+    pub rec_level: bool,
+    /// Entendre les voix retenues pendant la lecture.
+    pub hear_takes: bool,
+    /// Serveur de test de DDD, dans une version de développement ; vide : le vrai site.
+    #[cfg(debug_assertions)]
+    ddd_site: String,
+    /// Liaison facultative avec DDD : nom du compte, jamais de jeton.
+    pub ddd_account: String,
+    /// Adresse du proxy, sans identifiants.
+    pub ddd_proxy: String,
+    /// Comédiens qui acceptent que leurs prises partent vers DDD pour y être analysées.
+    pub ddd_voices: Vec<String>,
+    /// Analyser d'office les prises retenues.
+    pub ddd_auto_analyse: bool,
     /// Position et taille de l'écran de contrôle.
     pub control_rect: Option<[f32; 4]>,
 }
@@ -70,8 +98,42 @@ impl Default for Settings {
             actor_image: true,
             actor_zoom: 1.6,
             actor_at_start: None,
+            mic_name: None,
+            mic_channel: 0,
+            mic_latency_ms: 0,
+            rec_listen: 1,
+            rec_others: true,
+            rec_countdown: true,
+            rec_beep: true,
+            rec_preroll: 2.0,
+            rec_repeat: false,
+            rec_level: false,
+            hear_takes: true,
+            #[cfg(debug_assertions)]
+            ddd_site: String::new(),
+            ddd_account: String::new(),
+            ddd_proxy: String::new(),
+            ddd_voices: Vec::new(),
+            ddd_auto_analyse: false,
             control_rect: None,
         }
+    }
+}
+
+impl Settings {
+    /// Site de DDD. Dans une version publiée, rien ne le change.
+    pub fn ddd_site(&self) -> &str {
+        #[cfg(debug_assertions)]
+        if !self.ddd_site.is_empty() {
+            return &self.ddd_site;
+        }
+        rythmeo_ddd::SITE
+    }
+
+    /// Autre site, pour une version de développement ; `SITE` ou vide : le vrai.
+    #[cfg(debug_assertions)]
+    pub fn set_ddd_site(&mut self, s: &str) {
+        self.ddd_site = if s == rythmeo_ddd::SITE { String::new() } else { s.into() };
     }
 }
 
@@ -91,6 +153,14 @@ pub fn proxy_dir() -> PathBuf {
         return data_dir().join("Videos");
     }
     dirs::cache_dir().unwrap_or_else(data_dir).join("Rythmeo").join("Videos")
+}
+
+/// Cache de la liaison avec DDD : envois à reprendre, résultats des traitements.
+pub fn ddd_cache() -> PathBuf {
+    if std::env::var_os("RYTHMEO_DATA").is_some() {
+        return data_dir().join("DDD");
+    }
+    dirs::cache_dir().unwrap_or_else(data_dir).join("Rythmeo").join("DDD")
 }
 
 /// Reprend les réglages et sauvegardes de la version publiée sous l'ancien nom, une seule fois.

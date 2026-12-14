@@ -81,11 +81,100 @@ impl History {
         self.undo.clear();
         self.redo.clear();
     }
+    /// Pose les marques temporaires sur `doc` et, de proche en proche, sur les mêmes phrases des états passés et annulés.
+    pub fn mark(&mut self, doc: &mut Document) {
+        doc.mark_lines();
+        let now: Vec<Arc<Line>> = doc.lines.iter().cloned().map(Arc::new).collect();
+        for side in [&mut self.undo, &mut self.redo] {
+            let mut near = now.clone();
+            for s in side.iter_mut().rev() {
+                mark_like(&near, &mut s.lines);
+                near.clone_from(&s.lines);
+            }
+        }
+        self.share();
+    }
+
+    /// Rend partout les marques temporaires d'avant `mark` : l'envoi n'a pas eu lieu.
+    pub fn unmark(&mut self, doc: &mut Document) {
+        doc.lines.iter_mut().for_each(Line::unmark);
+        if doc.ddd.as_ref().is_some_and(|d| d.ns == DDD_NS) && !doc.is_marked() {
+            doc.ddd = None;
+        }
+        for l in self.undo.iter_mut().chain(&mut self.redo).flat_map(|s| &mut s.lines) {
+            if l.ddd.is_some() {
+                Arc::make_mut(l).unmark();
+            }
+        }
+        self.share();
+    }
+
+    /// Range les identifiants de DDD dans `doc` et dans tous les états de l'historique.
+    pub fn graft(&mut self, doc: &mut Document, export: &str, ids: &std::collections::HashMap<String, String>) {
+        doc.graft(export, ids);
+        for s in self.undo.iter_mut().chain(&mut self.redo) {
+            s.rest.ddd.clone_from(&doc.ddd);
+            for l in &mut s.lines {
+                if l.ddd.is_some() {
+                    Arc::make_mut(l).graft(ids);
+                }
+            }
+        }
+        self.share();
+    }
+
+    /// Partage de nouveau les phrases égales des états voisins.
+    fn share(&mut self) {
+        for side in [&mut self.undo, &mut self.redo] {
+            for k in 1..side.len() {
+                let (a, b) = side.split_at_mut(k);
+                let near = &a[k - 1].lines;
+                let mut j = 0;
+                for l in &mut b[0].lines {
+                    if let Some(n) = near.iter().skip(j).take(3).position(|o| o == l) {
+                        j += n;
+                        *l = near[j].clone();
+                        j += 1;
+                    }
+                }
+            }
+        }
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
+    }
+}
+
+/// Donne aux phrases de `lines` les marques temporaires des mêmes phrases de `near`, l'état voisin.
+fn mark_like(near: &[Arc<Line>], lines: &mut [Arc<Line>]) {
+    let (mut free, mut left): (Vec<usize>, Vec<usize>) = ((0..near.len()).collect(), (0..lines.len()).collect());
+    let same = |a: &Line, b: &Line| (a.start(), a.track, a.off, a.reac, &a.role, &a.text, &a.signs) == (b.start(), b.track, b.off, b.reac, &b.role, &b.text, &b.signs);
+    let place = |a: &Line, b: &Line| (a.start(), a.track) == (b.start(), b.track);
+    // Déplacée, ou récrite sur place.
+    let text = |a: &Line, b: &Line| !a.text.is_empty() && (&a.text, &a.role, a.signs.len()) == (&b.text, &b.role, b.signs.len());
+    let end = |a: &Line, b: &Line| (a.last_frame(), a.track) == (b.last_frame(), b.track);
+    let rules: [&dyn Fn(&Line, &Line) -> bool; 4] = [&same, &place, &text, &end];
+    let mut twin = vec![None; lines.len()];
+    for rule in rules {
+        left.retain(|&i| {
+            let found = free.iter().position(|&k| rule(&near[k], &lines[i]));
+            twin[i] = found.map(|p| free.remove(p));
+            twin[i].is_none()
+        });
+    }
+    if let ([k], [i]) = (free.as_slice(), left.as_slice()) {
+        twin[*i] = Some(*k);
+    }
+    for (l, k) in lines.iter_mut().zip(twin) {
+        // Sans jumelle, une vieille marque ne doit pas passer pour une neuve.
+        let tmp = k.and_then(|k| near[k].ddd.as_ref()?.tmp.clone());
+        if l.ddd.as_ref().and_then(|d| d.tmp.as_ref()) != tmp.as_ref() {
+            Arc::make_mut(l).ddd.get_or_insert_default().set_tmp(tmp);
+        }
     }
 }
 
@@ -384,7 +473,8 @@ impl Document {
         Ok(self.resort(line))
     }
 
-    /// Colle une phrase copiée à `frame` sur `track`.
+    /// Colle une phrase à `frame` sur `track`. Coupée puis collée, elle est déplacée : elle garde ses marques
+    /// « ddd: », sauf si une autre phrase les porte déjà. Après une copie, l'appelant les a retirées.
     pub fn paste_line(&mut self, src: &Line, track: u8, frame: i64) -> Res<usize> {
         let mut l = src.clone();
         l.shift(frame - l.start());
@@ -395,8 +485,28 @@ impl Document {
         if !self.slot_free(&l, track) {
             return Err("Une phrase existe déjà à cet endroit.".into());
         }
+        let taken = |f: fn(&LineExt) -> Option<&String>| {
+            let mine = l.ddd.as_ref().and_then(f);
+            mine.is_some() && self.lines.iter().any(|o| o.ddd.as_ref().and_then(f) == mine)
+        };
+        if taken(|d| d.id.as_ref()) || taken(|d| d.tmp.as_ref()) {
+            l.ddd = None;
+        }
         self.lines.push(l);
         Ok(self.resort(self.lines.len() - 1))
+    }
+
+    /// Colle une phrase venue d'un autre document, issu de l'envoi `export`. Les identifiants ne la suivent que si
+    /// les deux documents viennent du même envoi.
+    pub fn paste_foreign(&mut self, src: &Line, export: Option<&str>, track: u8, frame: i64) -> Res<usize> {
+        let mut l = src.clone();
+        if export.is_none() || export != self.export_id() {
+            l.ddd = None;
+        }
+        if let Some(d) = &mut l.ddd {
+            (d.tmp, d.was) = (None, None);
+        }
+        self.paste_line(&l, track, frame)
     }
 
     // ---- Boucles et plans --------------------------------------------------
@@ -484,6 +594,32 @@ impl Document {
         n
     }
 
+    /// Ajoute des phrases proposées, sans rôle, sur la première piste libre : début, fin, texte, réaction.
+    /// Une phrase déjà là est ignorée. Renvoie (ajoutées, ignorées).
+    pub fn add_proposals(&mut self, list: &[(i64, i64, String, bool)]) -> (usize, usize) {
+        let (mut added, mut skipped) = (0, 0);
+        for (start, end, text, reac) in list {
+            let (start, end) = (*start, (*end).max(*start + 1));
+            let known = self.lines.iter().any(|l| l.start() == start && l.text == *text);
+            let line = Line {
+                text: text.clone(),
+                reac: *reac,
+                signs: vec![
+                    Sign { frame: start, kind: SignKind::InOpen, anchor: Some(0) },
+                    Sign { frame: end, kind: SignKind::OutOpen, anchor: Some(text.chars().count()) },
+                ],
+                ..Default::default()
+            };
+            let inside = start >= 0 && end < self.rate.frames_per_day();
+            if inside && !known && (0..TRACKS).any(|t| self.paste_line(&line, t, start).is_ok()) {
+                added += 1;
+            } else {
+                skipped += 1;
+            }
+        }
+        (added, skipped)
+    }
+
     /// Fusionne la détection d'un autre document (phrases, boucles, plans).
     /// Une phrase qui en chevaucherait une autre va sur une piste libre, sinon elle est ignorée.
     /// Renvoie (ajoutées, ignorées).
@@ -493,7 +629,7 @@ impl Document {
         let (mut added, mut skipped) = (0, 0);
         for l in &other.lines {
             let role = other.role_of(l).and_then(|r| self.role_by_name(&r.name)).map(|r| r.id.clone());
-            let l2 = Line { role, ..l.clone() };
+            let l2 = Line { role, ddd: None, ..l.clone() };
             let mut tracks = std::iter::once(l.track).chain((0..TRACKS).filter(|t| *t != l.track));
             if tracks.any(|t| self.paste_line(&l2, t, l.start()).is_ok()) {
                 added += 1;
@@ -533,6 +669,17 @@ mod tests {
         assert_eq!(d.line_at(0, 100), Some(0));
         assert_eq!(d.line_at(0, 151), None);
         assert_eq!(d.line_at(1, 120), None);
+    }
+
+    #[test]
+    fn proposals_take_free_tracks() {
+        let mut d = doc();
+        let p = |a, b, t: &str, r| (a, b, t.to_string(), r);
+        let list = [p(110, 140, "(rire)", true), p(300, 300, "Deux", false), p(-5, 10, "avant", false)];
+        assert_eq!(d.add_proposals(&list), (2, 1));
+        assert!(d.lines[1].track == 1 && d.lines[1].reac && d.lines[1].role.is_none() && !d.lines[1].is_open());
+        assert!(d.lines[2].track == 0 && d.lines[2].last_frame() == 301);
+        assert_eq!(d.add_proposals(&list), (0, 3), "déjà là");
     }
 
     #[test]

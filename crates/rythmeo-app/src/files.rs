@@ -84,11 +84,14 @@ impl App {
 
     fn reset(&mut self, doc: Document, path: Option<PathBuf>) {
         self.stop();
+        self.close_takes();
         self.doc = doc;
+        self.doc_number += 1;
         self.path = path;
         self.history.clear();
         self.dirty = false;
         self.video = None;
+        self.refresh_stems();
         self.opening_media = None;
         self.actor_role = None;
         self.vi = false;
@@ -96,6 +99,7 @@ impl App {
         self.track = self.doc.header.last_track;
         self.transport.seek(self.doc.header.last_frame as f64);
         self.last_autosave = std::time::Instant::now();
+        self.open_takes(None);
     }
 
     pub fn new_document(&mut self) {
@@ -263,6 +267,7 @@ impl App {
                 }
                 self.audio_track = 0;
                 self.video = Some(v);
+                self.refresh_stems();
                 self.refresh_audio();
             }
         }
@@ -328,6 +333,7 @@ impl App {
                 self.settings.save();
                 self.say(format!("Enregistré : {}", path.display()));
                 self.path = Some(path);
+                self.takes_saved();
             }
             Err(e) => warn(&e),
         }
@@ -518,6 +524,12 @@ fn prune_backups(dir: &Path, stem: &str) {
 fn newer_backup(path: &Path) -> Option<PathBuf> {
     let saved = std::fs::metadata(path).ok()?.modified().ok()?;
     backups(&autosave_dir(), &path.file_stem()?.to_string_lossy()).pop().filter(|b| b.0 > saved).map(|b| b.1)
+}
+
+/// Date et heure locales : AAAA-MM-JJ, HH:MM:SS.
+pub fn today() -> (String, String) {
+    let now = time::OffsetDateTime::now_utc().to_offset(*CLOCK.get().unwrap_or(&time::UtcOffset::UTC));
+    (now.format(time::macros::format_description!("[year]-[month]-[day]")).unwrap_or_default(), now.format(time::macros::format_description!("[hour]:[minute]:[second]")).unwrap_or_default())
 }
 
 static CLOCK: std::sync::OnceLock<time::UtcOffset> = std::sync::OnceLock::new();

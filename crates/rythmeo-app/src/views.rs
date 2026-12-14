@@ -2,6 +2,7 @@
 
 use crate::app::App;
 use crate::command::{self, Cmd};
+use crate::ddd::Heard;
 use crate::monitors;
 use crate::rythmo;
 use rythmeo_core::{reactions::REACTIONS, SignKind, TRACKS};
@@ -179,11 +180,40 @@ impl App {
                 item(ui, o, "Monter le volume", "Ctrl+Plus", Cmd::Volume(0.1));
                 item(ui, o, "Baisser le volume", "Ctrl+Moins", Cmd::Volume(-0.1));
                 check(ui, o, self.muted, "Couper le son", "Ctrl+M", Cmd::Mute);
+                if self.stems.is_some() {
+                    ui.separator();
+                    for h in Heard::ALL {
+                        check(ui, o, !self.vi && self.heard == h, h.label(), "", Cmd::Hear(h));
+                    }
+                }
                 if let Some(v) = self.video.as_ref().filter(|v| v.info.audio_tracks.len() > 1) {
                     ui.separator();
                     for (i, t) in v.info.audio_tracks.iter().enumerate() {
                         check(ui, o, !self.vi && self.audio_track == i, t, "", Cmd::AudioTrack(i));
                     }
+                }
+            });
+            ui.menu_button("Voix", |ui| {
+                ui.set_min_width(290.0);
+                check(ui, o, self.rec.panel, "Enregistrement des voix", "", Cmd::VoicePanel);
+                item(ui, o, if self.rec.busy() { "Arrêter l'enregistrement" } else { "Enregistrer une prise" }, "Ctrl+Maj+R", Cmd::Record);
+                check(ui, o, self.settings.hear_takes, "Entendre les voix pendant la lecture", "", Cmd::HearTakes);
+                ui.separator();
+                item(ui, o, "Exporter les voix…", "", Cmd::ExportVoices);
+                item(ui, o, "Exporter une maquette vidéo…", "", Cmd::ExportMockup);
+                item(ui, o, "Importer des prises…", "", Cmd::ImportTakes);
+            });
+            ui.menu_button("DDD", |ui| {
+                ui.set_min_width(240.0);
+                let on = !self.settings.ddd_account.is_empty();
+                item(ui, o, if on { "Compte DDD…" } else { "Se connecter à DDD…" }, "", Cmd::DddAccount);
+                ui.separator();
+                ui.add_enabled_ui(on, |ui| {
+                    item(ui, o, "Envoyer vers DDD…", "", Cmd::DddSend);
+                    item(ui, o, "Traitements DDD…", "", Cmd::DddWorks);
+                });
+                if !on {
+                    ui.weak("Facultatif. Demande une offre Studio, Pro ou Bêta Studio de DDD.");
                 }
             });
             ui.menu_button("Aide", |ui| {
@@ -238,10 +268,14 @@ impl App {
         if !self.fullscreen {
             egui::TopBottomPanel::bottom("bar").show(ctx, |ui| self.bar(ui, &mut cmds));
             egui::SidePanel::left("script").default_width(430.0).width_range(220.0..=800.0).show(ctx, |ui| self.script(ui));
+            if self.rec.panel {
+                egui::SidePanel::right("voices").default_width(340.0).width_range(320.0..=600.0).show(ctx, |ui| self.voice_panel(ui, &mut cmds));
+            }
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(Color32::BLACK)).show(ctx, |ui| {
             let r = ui.max_rect();
             self.video_view(ui, r, pos, 0);
+            self.rec_overlay(ui, r);
         });
         for c in cmds {
             self.run(c, ctx);
@@ -268,6 +302,7 @@ impl App {
             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(Color32::BLACK)).show(ctx, |ui| {
                 let r = ui.max_rect();
                 self.video_view(ui, r, self.transport.pos, 1);
+                self.rec_overlay(ui, r);
             });
             self.forward_keys(ctx);
             let (outer, inner) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().inner_rect));
@@ -353,6 +388,7 @@ impl App {
         for (d, c) in [(1.5, Color32::BLACK), (0.0, Color32::from_gray(190))] {
             ui.painter().text(at + Vec2::splat(d), Align2::RIGHT_TOP, &info, FontId::monospace(size), c);
         }
+        self.rec_overlay(ui, rect);
         resp.double_clicked()
     }
 
@@ -451,7 +487,7 @@ impl App {
             let (mode, col) = if self.editing.is_some() { ("ÉDITION", Color32::from_rgb(255, 170, 40)) } else { ("DÉTECTION", Color32::from_rgb(90, 150, 255)) };
             ui.label(RichText::new(mode).strong().color(col));
             ui.separator();
-            ui.label(if self.muted { "muet" } else if self.vi { "VI" } else { "VO" });
+            ui.label(if self.muted { "muet" } else if self.vi { "VI" } else { self.heard_now().short() });
             if let Some(i) = self.current_line() {
                 let l = &self.doc.lines[i];
                 ui.separator();
@@ -461,6 +497,7 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(RichText::new(self.status()).color(ui.visuals().warn_fg_color));
+                self.ddd_badge(ui, cmds);
             });
         });
     }
@@ -531,6 +568,14 @@ impl App {
                         p.text(rect.min + Vec2::new(8.0, 2.0), Align2::LEFT_TOP, name, FontId::proportional(13.0), c);
                         p.text(Pos2::new(rect.right() - 8.0, rect.top() + 3.0), Align2::RIGHT_TOP, self.doc.rate.format(l.start()), FontId::monospace(11.0), text.gamma_multiply(0.6));
                         p.text(Pos2::new(rect.left() + 8.0, rect.bottom() - 2.0), Align2::LEFT_BOTTOM, l.clean_text(), FontId::proportional(14.0), text);
+                        if let Some(kept) = self.line_voice(*i) {
+                            let at = Pos2::new(rect.right() - 14.0, rect.bottom() - 10.0);
+                            if kept {
+                                p.circle_filled(at, 4.0, Color32::from_rgb(60, 180, 90));
+                            } else {
+                                p.circle_stroke(at, 3.5, (1.5, Color32::from_rgb(235, 170, 40)));
+                            }
+                        }
                         let resp = if l.text.is_empty() { resp } else { resp.on_hover_text(l.clean_text()) };
                         if resp.clicked() || resp.double_clicked() {
                             go = Some((l.start(), Some((l.track, resp.double_clicked().then_some(*i)))));

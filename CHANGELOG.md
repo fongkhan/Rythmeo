@@ -1,3 +1,16 @@
+Rythmeo 0.7.0
+
+- Enregistrement des voix (menu Voix) : micro au choix, décompte, élan, prises par phrase ou par boucle, calage automatique et au millième de seconde.
+- Les prises se gardent dans un fichier `.prises` à côté du document, avec une copie de secours sur l'ordinateur ; une prise interrompue est retrouvée.
+- Contrôle du son de chaque prise : saturé, trop faible, presque vide, bruit de fond.
+- Export des voix en WAV horodatés, un par rôle, et maquette vidéo.
+- La lecture continue quand le fichier audio associé est plus court que le film.
+- Le son revient tout seul quand la sortie audio s'arrête ou change (casque branché, carte son réglée…) ; il fallait relancer Rythmeo.
+- Liaison facultative avec un compte DDD (menu DDD), avec une offre Studio, Pro ou Bêta Studio. Sans elle, rien n'est échangé avec DDD.
+- Envoi d'une vidéo et de sa détection dans un projet DDD ; après une coupure, l'envoi reprend où il en était.
+- Traitements sur DDD : séparation de la voix et du fond, transcription, rires et souffles, proposés comme phrases ou pistes à écouter.
+- Analyse d'une prise par DDD, seulement avec l'accord de son comédien, qui peut le retirer à tout moment.
+
 Rythmeo 0.6.0
 
 - Le retard de la carte son est compensé ; un réglage s'y ajoute pour un casque Bluetooth (Préférences).

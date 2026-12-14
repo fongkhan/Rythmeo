@@ -1,6 +1,7 @@
 //! État de l'application, exécution des commandes, boucle principale.
 
 use crate::command::{self, Cmd};
+use crate::ddd::Heard;
 use crate::dialogs::{Dialog, RoleThen};
 use crate::settings::Settings;
 use crate::transport::Transport;
@@ -44,6 +45,8 @@ pub struct App {
     pub settings: Settings,
     pub video: Option<VideoPlayer>,
     pub audio: Option<AudioOut>,
+    /// Dernière réouverture de la sortie audio en pleine lecture.
+    sound_retry: Option<Instant>,
     pub audio_file: Option<PathBuf>,
     pub audio_ref: Option<f64>,
     /// Vrai : on écoute le fichier audio associé (VI) ; faux : le son de la vidéo (VO).
@@ -81,7 +84,10 @@ pub struct App {
     pub repeat: Option<(i64, i64)>,
     pub textures: [Option<(i64, egui::TextureHandle)>; 3],
     pub last_autosave: Instant,
-    clip: Option<Line>,
+    /// Phrase copiée ou coupée, document d'où elle vient et envoi à DDD de celui-ci.
+    pub clip: Option<(Line, u64, Option<String>)>,
+    /// Change à chaque document ouvert.
+    pub doc_number: u64,
     pub drag: Option<(usize, usize, Document)>,
     status: (String, Instant),
     pub(crate) keys: Vec<Event>,
@@ -99,6 +105,11 @@ pub struct App {
     fps_count: Option<(Instant, u32, u32)>,
     quitting: bool,
     title: String,
+    pub rec: crate::rec::Rec,
+    pub ddd: crate::ddd::Ddd,
+    /// Pistes séparées du film, s'il y en a, et ce qu'on en écoute.
+    pub stems: Option<crate::ddd::Stems>,
+    pub heard: crate::ddd::Heard,
 }
 
 impl App {
@@ -114,6 +125,7 @@ impl App {
             dirty: false,
             video: None,
             audio: None,
+            sound_retry: None,
             audio_file: None,
             audio_ref: None,
             vi: false,
@@ -145,6 +157,7 @@ impl App {
             textures: [None, None, None],
             last_autosave: Instant::now(),
             clip: None,
+            doc_number: 0,
             drag: None,
             status: (String::new(), Instant::now()),
             keys: Vec::new(),
@@ -158,6 +171,10 @@ impl App {
             fps_count: std::env::var_os("RYTHMEO_FPS").map(|_| (Instant::now(), 0, 0)),
             quitting: false,
             title: String::new(),
+            rec: crate::rec::Rec::new(),
+            ddd: Default::default(),
+            stems: None,
+            heard: Default::default(),
             settings,
         };
         match AudioOut::new() {
@@ -173,6 +190,7 @@ impl App {
         app.ffmpeg = Some(rx);
         source::clean_cache(&crate::settings::proxy_dir(), Duration::from_secs(60 * 24 * 3600));
         updates::clean_up();
+        crate::ddd::clean_up();
         // Les essais n'interrogent jamais le réseau.
         let quiet = cfg!(test) || std::env::var_os("RYTHMEO_DATA").is_some();
         let quiet = quiet || crate::package::from_store();
@@ -220,16 +238,39 @@ impl App {
         self.doc.rate.real_fps()
     }
 
+    /// Rouvre la sortie audio si elle s'est arrêtée, ou si l'ordinateur en a changé.
+    pub fn check_sound(&mut self) {
+        let before = self.audio.is_some();
+        if self.audio.as_ref().is_some_and(|a| !a.lost() && !a.moved()) {
+            return;
+        }
+        self.audio = None;
+        match AudioOut::new() {
+            Ok(a) => {
+                self.audio = Some(a);
+                self.apply_volume();
+            }
+            // Sans carte son depuis le début : déjà dit au lancement.
+            Err(e) if before => self.say(format!("Son indisponible : {e}")),
+            Err(_) => {}
+        }
+    }
+
     fn start_audio(&mut self, rate: f64) -> bool {
+        self.check_sound();
         let Some(out) = &self.audio else { return false };
         out.stop();
         if rate <= 0.0 || rate > 4.0 {
             return false;
         }
-        let Some((path, track, offset)) = self.audio_source() else { return false };
-        let t = (self.transport.pos - self.doc.header.timestamp as f64) / self.fps() + offset;
+        let (film, voices) = self.sound_plan(rate);
+        if film.is_none() && voices.is_none() {
+            return false;
+        }
+        let t = self.film_time(self.transport.pos);
         out.set_volume(if self.muted { 0.0 } else { self.settings.volume });
-        match out.play(&path, track, t, rate) {
+        let inputs = self.film_inputs(film, t);
+        match out.play(&inputs, voices.map(|v| (v, t)), rate) {
             Ok(()) => true,
             Err(e) => {
                 self.say(e);
@@ -240,12 +281,28 @@ impl App {
 
     /// Son écouté : fichier, piste, et décalage en secondes entre le début du document et celui du fichier.
     pub fn audio_source(&self) -> Option<(PathBuf, usize, f64)> {
-        if self.vi {
+        self.film_sound(self.vi)
+    }
+
+    pub fn film_sound(&self, vi: bool) -> Option<(PathBuf, usize, f64)> {
+        if vi {
             let path = self.audio_file.clone()?;
             // Une référence temporelle sans rapport avec le document est ignorée.
             let offset = self.audio_ref.map_or(0.0, |r| r - self.doc.header.timestamp as f64 / self.fps());
             return Some((path, 0, if offset.abs() < 600.0 { -offset } else { 0.0 }));
         }
+        if let Some(s) = &self.stems {
+            match self.heard {
+                Heard::Film => {}
+                Heard::Background => return Some((s.rest.clone(), 0, s.offset)),
+                Heard::Voice | Heard::Both => return Some((s.voice.clone(), 0, s.offset)),
+            }
+        }
+        self.vo_sound()
+    }
+
+    /// Son d'origine de la vidéo.
+    pub fn vo_sound(&self) -> Option<(PathBuf, usize, f64)> {
         // Le son de la vidéo part du début du fichier, l'image peut commencer un peu après.
         let v = self.video.as_ref().filter(|v| v.info.has_audio)?;
         Some((v.path.clone(), self.audio_track, v.info.video_start))
@@ -334,7 +391,7 @@ impl App {
             }
         }
         // Jamais au milieu d'un travail : ni lecture, ni saisie, ni autre boîte de dialogue.
-        let busy = self.dialog.is_some() || self.editing.is_some() || self.transport.playing() || self.opening() || self.drag.is_some() || self.proxy_job.is_some();
+        let busy = self.dialog.is_some() || self.editing.is_some() || self.transport.playing() || self.opening() || self.drag.is_some() || self.proxy_job.is_some() || self.rec.busy();
         if !busy && std::mem::take(&mut self.ask_updates) {
             self.open_dialog_window(Dialog::AskUpdates);
         } else if !busy {
@@ -404,6 +461,13 @@ impl App {
         }
         if let Some(a) = &self.audio {
             a.set_extra_latency(self.settings.audio_latency_ms);
+        }
+        // Perdue en pleine lecture : rouverte une fois, sans toucher à une prise en cours.
+        if !self.rec.busy() && self.audio.as_ref().is_some_and(AudioOut::lost) && self.sound_retry.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
+            self.sound_retry = Some(Instant::now());
+            let (rate, repeat) = (self.transport.rate, self.repeat);
+            self.play(rate);
+            self.repeat = repeat;
         }
         let audio = self.audio.as_ref().and_then(AudioOut::elapsed);
         self.transport.tick(self.fps(), audio);
@@ -626,7 +690,31 @@ impl App {
     pub fn run(&mut self, cmd: Cmd, ctx: &egui::Context) {
         use Cmd::*;
         let (track, frame) = (self.track, self.transport.frame());
+        if self.rec.busy() {
+            match cmd {
+                Record | Cancel | Stop | PlayPause => return self.stop_record(),
+                Volume(_) | Mute | VoicePanel | Fullscreen | Zoom(_) | ActorZoom(_) => {}
+                _ => return self.say("Enregistrement en cours : Échap pour l'arrêter."),
+            }
+        }
         match cmd {
+            VoicePanel => self.toggle_voice_panel(),
+            Record => self.toggle_record(),
+            HearTakes => {
+                self.settings.hear_takes = !self.settings.hear_takes;
+                self.settings.save();
+                let rate = self.transport.rate;
+                if rate != 0.0 {
+                    self.play(rate);
+                }
+            }
+            ExportVoices => self.export_voices(),
+            ExportMockup => self.export_mockup(),
+            ImportTakes => self.import_takes(),
+            DddAccount => self.open_ddd_account(),
+            DddSend => self.open_ddd_send(),
+            DddWorks => self.open_ddd_works(),
+            Hear(h) => self.hear(h),
             New => self.new_document(),
             Open => self.open_dialog(),
             OpenBackup => self.open_backup(),
@@ -672,10 +760,14 @@ impl App {
                 None if self.editing.is_some() => {}
                 None => match self.current_line() {
                     Some(i) => {
-                        let l = self.doc.lines[i].clone();
+                        let mut l = self.doc.lines[i].clone();
+                        if cmd == Copy {
+                            // Une copie est une autre phrase.
+                            l.ddd = None;
+                        }
                         // Le presse-papiers système doit être non vide pour que « coller » arrive.
                         ctx.copy_text(if l.text.is_empty() { " ".into() } else { l.text.clone() });
-                        self.clip = Some(l);
+                        self.clip = Some((l, self.doc_number, self.doc.export_id().map(str::to_string)));
                         if cmd == Cut {
                             self.edit(|d| {
                                 d.lines.remove(i);
@@ -687,8 +779,9 @@ impl App {
                 },
             },
             Paste => match self.clip.clone() {
-                Some(l) => {
-                    self.edit(|d| d.paste_line(&l, track, frame));
+                Some((l, from, export)) => {
+                    let here = from == self.doc_number;
+                    self.edit(|d| if here { d.paste_line(&l, track, frame) } else { d.paste_foreign(&l, export.as_deref(), track, frame) });
                 }
                 None => self.say("Aucune phrase copiée."),
             },
@@ -1018,6 +1111,7 @@ impl App {
             AudioTrack(n) => {
                 self.audio_track = n;
                 self.vi = false;
+                self.refresh_stems();
                 let rate = self.transport.rate;
                 if rate != 0.0 {
                     self.play(rate);
@@ -1293,8 +1387,10 @@ impl eframe::App for App {
             }
         }
         self.poll_media();
+        self.ddd_tick(ctx);
         self.update_wave();
         self.tick();
+        self.rec_tick();
         if let Some(i) = self.held_line() {
             let f = self.transport.frame();
             self.doc.extend_reaction(i, f);
@@ -1327,8 +1423,10 @@ impl eframe::App for App {
 
         if self.transport.playing() || self.drag.is_some() {
             ctx.request_repaint();
-        } else if self.editing.is_some() || self.video_pending() || self.shot_job.is_some() || self.proxy_job.is_some() || self.opening_media.is_some() || self.wave_growing() {
+        } else if self.editing.is_some() || self.video_pending() || self.shot_job.is_some() || self.proxy_job.is_some() || self.opening_media.is_some() || self.wave_growing() || self.rec.alive() {
             ctx.request_repaint_after(Duration::from_millis(16));
+        } else if self.ddd.busy() {
+            ctx.request_repaint_after(Duration::from_millis(200));
         } else {
             // Sauvegarde automatique et effacement des messages.
             ctx.request_repaint_after(Duration::from_secs(2));
@@ -1336,6 +1434,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.close_takes();
         self.settings.save();
     }
 }

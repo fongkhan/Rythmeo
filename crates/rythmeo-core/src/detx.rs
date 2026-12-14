@@ -50,6 +50,7 @@ pub fn load(text: &str, rate: Option<Rate>) -> Result<Document, Error> {
     let roles = find(root, "roles").ok_or(Error::Missing("roles"))?;
     let rate = rate.or_else(|| declared_rate(root)).unwrap_or_else(|| guess_rate(root));
     let mut doc = Document { rate, ..Document::new() };
+    doc.ddd = load_ext(root);
 
     for n in roles.children().filter(|c| c.has_tag_name("role")) {
         let name = n.attribute("name").unwrap_or("").trim().to_string();
@@ -110,6 +111,30 @@ pub fn load(text: &str, rate: Option<Rate>) -> Result<Document, Error> {
     Ok(doc)
 }
 
+/// Adresse des marques : celle du contrat sous n'importe quel préfixe, sinon celle du préfixe « ddd ».
+fn mark_ns<'a>(root: Node<'a, 'a>) -> Option<&'a str> {
+    let ours = root.descendants().any(|n| n.namespaces().any(|x| x.uri() == DDD_NS));
+    if ours { Some(DDD_NS) } else { root.descendants().find_map(|n| n.lookup_namespace_uri(Some("ddd"))) }
+}
+
+/// Marques d'un élément : (nom, valeur).
+fn marks(n: Node, ns: Option<&str>) -> Vec<(String, String)> {
+    n.attributes().filter(|a| ns.is_some() && a.namespace() == ns).map(|a| (a.name().to_string(), a.value().to_string())).collect()
+}
+
+/// Retire de `v` la marque `name` et la rend.
+fn take(v: &mut Vec<(String, String)>, name: &str) -> Option<String> {
+    let i = v.iter().position(|m| m.0 == name)?;
+    Some(v.remove(i).1)
+}
+
+fn load_ext<'a>(root: Node<'a, 'a>) -> Option<DocExt> {
+    // L'espace de noms peut n'être déclaré que sur une phrase.
+    let ns = mark_ns(root)?;
+    let mut other = marks(root, Some(ns));
+    Some(DocExt { ns: ns.to_string(), export: take(&mut other, "export"), other })
+}
+
 fn load_line(n: Node, doc: &Document) -> Option<Line> {
     let mut l = Line {
         role: n.attribute("role").filter(|id| doc.role(id).is_some()).map(str::to_string),
@@ -118,6 +143,10 @@ fn load_line(n: Node, doc: &Document) -> Option<Line> {
         reac: n.attribute("type") == Some("reac"),
         ..Default::default()
     };
+    let mut other = marks(n, doc.ddd.as_ref().map(|d| d.ns.as_str()));
+    if !other.is_empty() {
+        l.ddd = Some(LineExt { id: take(&mut other, "id"), tmp: take(&mut other, "tmp"), other, was: None });
+    }
     let mut len = 0;
     for c in n.children().filter(Node::is_element) {
         match c.tag_name().name() {
@@ -186,7 +215,13 @@ pub fn store(doc: &Document, version: &str) -> String {
     let mut o = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\" ?>\n");
     let h = &doc.header;
     let rate = doc.rate;
-    o += "<detx copyright=\"Rythmeo\">\n\n  <header>\n";
+    o += "<detx copyright=\"Rythmeo\"";
+    let marked = doc.ddd.as_ref().filter(|_| doc.is_marked());
+    if let Some(d) = marked {
+        let _ = write!(o, " xmlns:ddd=\"{}\"", esc(&d.ns));
+        store_marks(&mut o, &[("export", &d.export)], &d.other);
+    }
+    o += ">\n\n  <header>\n";
     element(&mut o, "cappella", &[("version", version)], "");
     element(&mut o, "title", &[], &h.title);
     element(&mut o, "title2", &[], &h.title2);
@@ -257,14 +292,22 @@ pub fn store(doc: &Document, version: &str) -> String {
             Item::Shot(f) => {
                 let _ = writeln!(o, "    <shot timecode=\"{}\"/>", rate.format(*f));
             }
-            Item::Line(l) => store_line(&mut o, l, rate),
+            Item::Line(l) => store_line(&mut o, l, rate, marked.is_some()),
         }
     }
     o += "  </body>\n</detx>\n";
     o
 }
 
-fn store_line(o: &mut String, l: &Line, rate: Rate) {
+fn store_marks(o: &mut String, known: &[(&str, &Option<String>)], other: &[(String, String)]) {
+    let known = known.iter().filter_map(|(k, v)| v.as_deref().map(|v| (*k, v)));
+    for (k, v) in known.chain(other.iter().map(|(k, v)| (k.as_str(), v.as_str()))) {
+        let _ = write!(o, " ddd:{k}=\"{}\"", esc(v));
+    }
+}
+
+/// `marked` : le document déclare l'espace de noms « ddd: ».
+fn store_line(o: &mut String, l: &Line, rate: Rate, marked: bool) {
     o.push_str("    <line");
     if let Some(r) = &l.role {
         let _ = write!(o, " role=\"{}\"", esc(r));
@@ -275,6 +318,9 @@ fn store_line(o: &mut String, l: &Line, rate: Rate) {
     }
     if l.reac {
         o.push_str(" type=\"reac\"");
+    }
+    if let Some(d) = l.ddd.as_ref().filter(|_| marked) {
+        store_marks(o, &[("id", &d.id), ("tmp", &d.tmp)], &d.other);
     }
     o.push_str(">\n");
     let chars: Vec<char> = l.text.chars().collect();

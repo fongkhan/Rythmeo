@@ -1,1 +1,8 @@
 *.sh text eol=lf
+# Pas dans les versions publiques : échanges internes, et liaison pas encore proposée.
+docs/questions-contrat.md export-ignore
+docs/connexion.md export-ignore
+# Copiés à l'octet du contrat Rythmeo-DDD.
+crates/rythmeo-core/tests/contrat/* -text
+# La fiche d'essai vise les fichiers de cet ordinateur.
+docs/fiche-de-test export-ignore

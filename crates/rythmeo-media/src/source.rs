@@ -29,6 +29,12 @@ pub enum Plan {
     Proxy(&'static str),
 }
 
+/// Secondes rognées au début du son, pour que les deux commencent à la première image.
+/// En AVI le retard n'est qu'un effet du réordonnancement des images, le son n'y est pas décalé.
+pub fn sound_trim(info: &MediaInfo) -> f64 {
+    if info.video_start > 0.0 && info.video_start <= LATE && info.container != "avi" { info.video_start } else { 0.0 }
+}
+
 /// Conteneurs indexés, où le positionnement direct peut être fiable.
 const INDEXED: &[&str] = &["mov", "mp4", "matroska", "webm", "avi", "mxf", "asf", "flv", "yuv4mpegpipe", "gif", "nut"];
 
@@ -172,10 +178,10 @@ pub fn prepare(source: &Path, info: &MediaInfo, out: &Path) -> Result<Job, Strin
     c.args(["-v", "error", "-nostdin", "-y", "-i"]).arg(source);
     c.args(["-map", "0:V:0", "-map", "0:a?", "-sn", "-dn"]);
     // Un petit retard d'image est absorbé : la copie commence à la première image, le son est rogné d'autant.
-    // En AVI ce retard n'est qu'un effet du réordonnancement des images, le son n'y est pas décalé.
     let absorb = info.video_start <= LATE;
-    if absorb && info.video_start > 0.0 && info.has_audio && info.container != "avi" {
-        c.args(["-af", &format!("atrim=start={:.6},asetpts=PTS-STARTPTS", info.video_start)]);
+    let trim = sound_trim(info);
+    if trim > 0.0 && info.has_audio {
+        c.args(["-af", &format!("atrim=start={trim:.6},asetpts=PTS-STARTPTS")]);
     }
     let origin = match (counted(info), absorb) {
         (true, _) => format!("setpts=N*{}/({}*TB),", info.fps_den, info.fps_num),

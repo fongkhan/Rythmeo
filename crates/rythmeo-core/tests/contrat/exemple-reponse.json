@@ -1,0 +1,42 @@
+{
+  "apercu": false,
+  "mode": "remplacer",
+  "cadence": {
+    "fps": 25.0,
+    "drop": false,
+    "source": "devinee"
+  },
+  "tc_detx": "10:00:00:00",
+  "tc_video": "10:00:00:00",
+  "tc_adopte": null,
+  "ecart_tc": false,
+  "roles": 2,
+  "repliques": 4,
+  "signes": 3,
+  "boucles": 1,
+  "plans": 1,
+  "premiere_boucle": 1,
+  "personnages_crees": 2,
+  "personnages_repris": 0,
+  "repliques_supprimees": 0,
+  "repliques_gardees": 0,
+  "chevauchements": 0,
+  "verrouillees": 0,
+  "doublons": 0,
+  "pertes": {
+    "phrases_hors_video": 0,
+    "phrases_ouvertes": 0,
+    "signes_sans_equivalent": 0,
+    "ancres": 0,
+    "boucles_hors_video": 0,
+    "plans_hors_video": 0
+  },
+  "a_effacer": 0,
+  "export": "x_Lm4w1TlN4HGkPA6zzK-ikw",
+  "lignes": {
+    "t1": "d_MHsj4G5JOc-8quDoXbANPA",
+    "t2": "d_Tw770NQUxDFz1V21rRMZzA",
+    "t3": "d_6eqCP8h0ioHCSQN3jC3e9g",
+    "t4": "d_tXdbRZHtSNEfd828LOIH6A"
+  }
+}

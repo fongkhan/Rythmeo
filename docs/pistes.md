@@ -14,7 +14,7 @@ Classées par intérêt pour le travail de doublage, avec une idée de l'effort 
 |---|---|---|
 | Raccourcis clavier modifiables | Habitudes d'autres logiciels, claviers sans pavé numérique | M |
 | Découpage automatique des silences | Proposer des débuts et fins de phrase à partir de la forme d'onde | M |
-| Transcription locale (Whisper) | Première version du texte original, sans envoyer le son en ligne | L |
+| Transcription, séparation des voix | Par un serveur, facultatif : trop lourd pour Rythmeo | à définir |
 | Pré-placement des labiales depuis le texte | Proposer les m, b, p et f, v à confirmer | L |
 
 ## Écrire et vérifier
@@ -28,7 +28,6 @@ Classées par intérêt pour le travail de doublage, avec une idée de l'effort 
 
 | Piste | Intérêt | Effort |
 |---|---|---|
-| Enregistrement du micro par boucle | Faire une maquette | L |
 | Synchronisation externe (MTC ou LTC) | Suivre Pro Tools ou Reaper en studio | L |
 | Export vidéo avec la bande incrustée | Envoyer une maquette à un client | M |
 | Exports PDF et ASS | Livrables courants | M |

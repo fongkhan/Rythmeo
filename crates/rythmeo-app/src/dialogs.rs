@@ -52,6 +52,16 @@ pub enum Dialog {
     Update { release: updates::Release, download: Option<updates::Download>, error: String },
     /// Page pour les tablettes : adresse choisie.
     Tablets { address: usize, error: String },
+    /// Connexion à DDD, ou compte connecté.
+    DddAccount(crate::ddd::AccountForm),
+    DddSend,
+    DddWorks,
+    /// Phrases proposées par un traitement, à cocher.
+    Proposals(Vec<(bool, rythmeo_ddd::works::Passage)>),
+    /// Accord d'un comédien avant sa première analyse ; `known` : son nom ne se change pas.
+    DddConsent { take: Option<String>, name: String, known: bool },
+    /// Qui enregistre ; `record` : la prise suit.
+    DddActor { name: String, record: bool },
 }
 
 impl Dialog {
@@ -115,12 +125,18 @@ impl Dialog {
             Dialog::About => "À propos de Rythmeo",
             Dialog::Tablets { .. } => "Tablettes",
             Dialog::AskUpdates | Dialog::Update { .. } => "Mise à jour",
+            Dialog::DddAccount(_) => "Compte DDD",
+            Dialog::DddSend => "Envoyer vers DDD",
+            Dialog::DddWorks => "Traitements DDD",
+            Dialog::Proposals(_) => "Phrases proposées",
+            Dialog::DddConsent { .. } => "Analyse des prises",
+            Dialog::DddActor { .. } => "Qui enregistre ?",
         }
     }
 }
 
 #[derive(PartialEq, Clone, Copy)]
-enum Answer {
+pub enum Answer {
     None,
     Ok,
     Cancel,
@@ -131,7 +147,7 @@ fn fresh_enter(ui: &Ui) -> bool {
     ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Enter, pressed: true, repeat: false, .. })))
 }
 
-fn buttons(ui: &mut Ui, ok: &str, enter: bool) -> Answer {
+pub fn buttons(ui: &mut Ui, ok: &str, enter: bool) -> Answer {
     let mut a = Answer::None;
     ui.add_space(8.0);
     ui.separator();
@@ -168,7 +184,7 @@ fn qr(ui: &mut Ui, text: &str, size: f32) {
     }
 }
 
-fn close_button(ui: &mut Ui) -> Answer {
+pub fn close_button(ui: &mut Ui) -> Answer {
     ui.add_space(8.0);
     ui.separator();
     if ui.button("Fermer").clicked() { Answer::Cancel } else { Answer::None }
@@ -242,6 +258,7 @@ impl App {
             Answer::Cancel => {
                 self.shot_job = None;
                 self.proxy_job = None;
+                self.ddd_dialog_closed(&d);
                 // Annuler la fiche d'un rôle revient à la liste, annuler une photo à la fiche.
                 self.dialog = match d {
                     Dialog::EditRole { role, new, then, .. } => Some(Dialog::Roles { sel: (!new).then_some(role.id), then }),
@@ -454,6 +471,11 @@ impl App {
                 None
             }
             Dialog::Bookmarks | Dialog::Verify(_) | Dialog::Stats(_) | Dialog::Shortcuts | Dialog::Notes | Dialog::About | Dialog::Tablets { .. } | Dialog::AskUpdates | Dialog::Update { .. } => None,
+            Dialog::DddAccount(_) | Dialog::DddSend | Dialog::DddWorks | Dialog::DddConsent { .. } | Dialog::DddActor { .. } => None,
+            Dialog::Proposals(list) => {
+                self.add_proposals(list);
+                None
+            }
         }
     }
 
@@ -1115,6 +1137,12 @@ impl App {
                 ui.set_max_width(460.0);
                 self.tablets(ui, address, error)
             }
+            Dialog::DddAccount(f) => self.ddd_account(ui, f),
+            Dialog::DddSend => self.ddd_send(ui, next),
+            Dialog::DddWorks => self.ddd_works(ui, next),
+            Dialog::Proposals(list) => self.proposals(ui, list),
+            Dialog::DddConsent { take, name, known } => self.ddd_consent(ui, take, name, *known),
+            Dialog::DddActor { name, record } => self.ddd_actor(ui, name, *record),
             Dialog::About => {
                 ui.heading("Rythmeo");
                 ui.label(format!("Réécriture en Rust, version {}", env!("CARGO_PKG_VERSION")));

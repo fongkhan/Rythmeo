@@ -33,10 +33,68 @@ Avec votre accord, demandé au premier lancement, Rythmeo demande une fois par j
 La version du Microsoft Store ne fait pas cette recherche : le Store la met à jour.
 Rien n'est téléchargé sans accord. L'installateur reçu n'est lancé que si son empreinte SHA-256 est celle publiée par GitHub.
 
+## Enregistrer les voix
+
+Voix > Enregistrement des voix ouvre le panneau et le micro ; le fermer ferme le micro. Placez-vous sur une phrase (ou dans une boucle),
+puis Ctrl + Maj + R : après le décompte, la bande défile deux secondes avant la phrase et la prise s'arrête seule. Échap l'arrête avant.
+Portez un casque, sinon le micro capte aussi le son du film. Pour entendre le film sans les voix, associez un fichier VI (Fichier).
+
+Les prises sont dans `film.prises`, à côté de `film.detx` : déplacez les deux ensemble. Une copie de secours reste dans
+`%APPDATA%\Rythmeo\Prises` (`~/Library/Application Support/Rythmeo/Prises` sur macOS) ; elle double la place occupée, environ 0,5 Go par heure de voix.
+Voir [docs/prises.md](docs/prises.md).
+
+## Liaison avec DDD (facultative)
+
+Rythmeo fonctionne sans compte et sans connexion. Le menu DDD permet, si vous le voulez, de relier Rythmeo à un compte
+[DDD](https://doing-dumb-dubs.com) qui a l'offre Studio, Pro ou Bêta Studio : envoyer une vidéo et sa détection, séparer la voix et le fond,
+transcrire, repérer rires et souffles, analyser une prise. Ce qui part, et ce que DDD garde, est décrit ci-dessous.
+
 ## Confidentialité
 
-Rythmeo n'envoie aucune information à d'autres ordinateurs, sauf demande de la personne qui l'utilise : recherche de mises à jour sur GitHub (après accord),
-partage avec les tablettes du réseau local, ouverture d'une page web. Il ne contient ni publicité ni mesure d'audience.
+Rythmeo ne contient ni publicité ni mesure d'audience. Il n'échange avec d'autres ordinateurs qu'à votre demande ou avec votre accord :
+
+- recherche de mises à jour sur GitHub, après accord (pas dans la version du Microsoft Store) ;
+- partage avec les tablettes du réseau local ;
+- ouverture d'une page web ;
+- liaison avec DDD, **facultative** : sans elle, rien n'est échangé avec DDD.
+
+Le micro n'est ouvert que pendant que le panneau Voix l'est. Les voix enregistrées restent sur l'ordinateur, sauf les prises à analyser par DDD, décrites ici.
+
+### Ce qui part vers DDD
+
+La liaison d'une version publiée ne parle qu'à `https://doing-dumb-dubs.com`, en https.
+
+| Geste | Ce qui part | Gardé par DDD |
+|---|---|---|
+| Se connecter | la version de Rythmeo et le système ; le mot de passe se tape dans le navigateur, jamais dans Rythmeo | la session : 14 jours sans usage, 30 au plus |
+| Envoyer vers DDD | la vidéo part telle quelle, avec ses métadonnées (dont son timecode), sous un nom neutre ; puis la détection | une vidéo, tant qu'elle reste dans le projet |
+| Traitements DDD | l'audio du film, sous un nom neutre et sans métadonnées | l'audio, jusqu'à la fin du traitement ; un résultat, 72 h |
+| Analyser une prise | le son des lignes de la prise, sous un nom neutre et sans métadonnées, leur durée et leur texte | une prise analysée, pas du tout |
+
+- Une vidéo que DDD ne reçoit pas (MXF, TS…), ou qui porte une pièce jointe, est d'abord remise en Matroska :
+  seuls partent alors l'image, le son et le timecode.
+- DDD efface un envoi prêt mais non utilisé au bout de 6 h, et un envoi inachevé au bout de 24 h.
+- « Se déconnecter » propose d'effacer aussi les envois et les traitements gardés sur DDD, et les résultats gardés sur l'ordinateur.
+  Une vidéo envoyée s'efface sur le site.
+
+### L'accord des comédiens
+
+Analyser une prise demande l'accord du comédien dont c'est la voix : il est demandé à chacun, et gardé par nom sur cet ordinateur.
+Chacun peut le retirer à tout moment, dans le panneau des voix ou dans Compte DDD ; ses prises ne partent plus.
+L'analyse d'office des prises retenues est coupée au départ. Une fois cochée, elle ne concerne que les comédiens qui ont donné leur accord.
+
+### Ce qui reste sur le disque
+
+Dans `%APPDATA%\Rythmeo` et `%LOCALAPPDATA%\Rythmeo\DDD` (`~/Library/Application Support/Rythmeo` et `~/Library/Caches/Rythmeo/DDD` sur macOS) :
+
+- les réglages, avec le nom du compte DDD et le nom des comédiens d'accord ;
+- les vidéos déjà envoyées et leur lien avec DDD, les envois et demandes à reprendre, avec l'emplacement des fichiers ;
+- les résultats des traitements ;
+- dans la base `.prises` du film et sa copie : les voix, leur analyse et le nom du comédien.
+
+Les jetons de connexion sont dans le trousseau du système, et « Se déconnecter » les efface. Le mot de passe n'est nulle part.
+La désinstallation de la version de l'installateur laisse les réglages, les prises, les sauvegardes, les résultats de DDD et les jetons :
+déconnectez-vous d'abord, puis effacez dans ces dossiers ce que vous ne voulez plus garder (ils contiennent aussi une copie des voix).
 
 ## Vidéo et son
 
@@ -89,6 +147,7 @@ Rythmeo ouvre alors la page des applications par défaut, où il suffit de le ch
 |---|---|
 | `rythmeo-core` | Modèle, DetX, `.det`, édition, vérification, exports. Sans interface ni vidéo, entièrement testé. |
 | `rythmeo-media` | Décodage vidéo à l'image près, copies de travail (`source.rs`), son, détection de plans (FFmpeg en processus externe, cpal). |
+| `rythmeo-ddd` | Liaison facultative avec DDD : connexion, envois, traitements (curl du système). |
 | `rythmeo-app` | Interface egui : `command.rs` (raccourcis), `rythmo.rs` (bande), `dialogs.rs`, `files.rs`, `app.rs`. |
 
 Pour ajouter une commande : une variante dans `Cmd`, son exécution dans `App::run`, une entrée de menu dans `views.rs`.

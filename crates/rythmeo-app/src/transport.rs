@@ -55,6 +55,14 @@ impl Transport {
         self.pos = self.frame() as f64;
     }
 
+    /// Position qui s'entend et se voit en ce moment ; `None` hors lecture ou avant le premier son.
+    pub fn media_pos(&self, fps: f64, audio: Option<f64>) -> Option<f64> {
+        if !self.started() {
+            return None;
+        }
+        Some(audio.map_or_else(|| self.base_pos + self.base_time.elapsed().as_secs_f64() * fps * self.rate, |a| self.start_pos + a * fps))
+    }
+
     /// Avance l'horloge. `audio` : secondes de média déjà restituées.
     pub fn tick(&mut self, fps: f64, audio: Option<f64>) {
         if self.rate == 0.0 {

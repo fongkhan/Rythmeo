@@ -147,7 +147,7 @@ fn parse(v: &Value) -> Option<MediaInfo> {
     let duration = number(&s["duration"]).or_else(|| number(&v["format"]["duration"])).unwrap_or(0.0);
     let frames = s["nb_frames"].as_str().and_then(|n| n.parse::<i64>().ok()).filter(|n| *n > 0)
         .unwrap_or((duration * num as f64 / den as f64).round() as i64);
-    let tc = streams(v).map(|s| &s["tags"]).chain([&v["format"]["tags"]]).find_map(|t| t["timecode"].as_str()).map(str::to_string);
+    let tc = streams(v).map(|s| &s["tags"]).chain([&v["format"]["tags"]]).find_map(|t| t["timecode"].as_str().or(t["TIMECODE"].as_str())).map(str::to_string);
 
     let (mut w, mut h) = (s["width"].as_u64()? as f64, s["height"].as_u64()? as f64);
     if let Some((n, d)) = s["sample_aspect_ratio"].as_str().and_then(|r| fraction(&r.replace(':', "/"))) {

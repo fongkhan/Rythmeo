@@ -1,5 +1,6 @@
 ﻿# Construit l'installateur dans dist\. Nécessite Rust, Inno Setup 6 et un accès à GitHub (FFmpeg, une seule fois).
-param([string]$Iscc = '')
+# -Essai construit Rythmeo-Setup-<version>-essai.exe, sans toucher au setup publié.
+param([string]$Iscc = '', [switch]$Essai)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $cache = Join-Path $root 'target\installer'
@@ -33,8 +34,9 @@ $app = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^version = 
 $icon = Get-ChildItem (Join-Path $root 'target\release\build') -Recurse -Filter rythmeo.ico | Sort-Object LastWriteTime | Select-Object -Last 1
 if (-not $icon) { throw 'Icône introuvable dans target\release\build.' }
 
-& $Iscc /Qp "/DAppVersion=$app" "/DFFmpegDir=$ff" "/DNoticeFile=$notice" "/DIconFile=$($icon.FullName)" (Join-Path $PSScriptRoot 'rythmeo.iss')
+$name = "Rythmeo-Setup-$app" + $(if ($Essai) { '-essai' })
+& $Iscc /Qp "/F$name" "/DAppVersion=$app" "/DFFmpegDir=$ff" "/DNoticeFile=$notice" "/DIconFile=$($icon.FullName)" (Join-Path $PSScriptRoot 'rythmeo.iss')
 if ($LASTEXITCODE -ne 0) { throw 'La construction de l''installateur a échoué.' }
-$out = Join-Path $root "dist\Rythmeo-Setup-$app.exe"
+$out = Join-Path $root "dist\$name.exe"
 '{0}  ({1:N0} Mo)' -f $out, ((Get-Item $out).Length / 1MB)
 (Get-FileHash $out -Algorithm SHA256).Hash

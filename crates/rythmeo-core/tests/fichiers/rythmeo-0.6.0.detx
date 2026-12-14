@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<detx copyright="Rythmeo">
+
+  <header>
+    <cappella version="rythmeo-0.6.0"/>
+    <title>Essai</title>
+    <episode number="4" season="1" title="Pilote"/>
+    <first-author firstname="Jeanne" name="Dupont"/>
+    <notes>une note</notes>
+    <videofile timestamp="01:00:00:00">C:\films\a &amp; b.mov</videofile>
+    <last_position timecode="01:00:10:05" track="2"/>
+  </header>
+  <roles>
+    <role color="#000000" description="" gender="male" id="bob" name="Bob"/>
+    <role color="#FF8000" description="héros" gender="female" id="zoe" name="Zoé"><image>QUJD</image></role>
+  </roles>
+  <bookmarks>
+    <bookmark><tc>01:00:00:10</tc><label>ici &amp; là</label></bookmark>
+  </bookmarks>
+  <body>
+    <loop timecode="01:00:00:00" number="1"/>
+    <line role="zoe" track="1" voice="off">
+      <lipsync timecode="01:00:01:00" type="in_open"/>
+      <text>Bon</text>
+      <lipsync timecode="01:00:01:10" type="mpb"/>
+      <lipsync timecode="01:00:01:12" type="neutral" link="off"/>
+      <text>jour</text>
+      <br/>
+      <text> &lt;toi&gt;</text>
+      <lipsync timecode="01:00:02:00" type="out_close"/>
+    </line>
+    <shot timecode="01:00:02:00"/>
+    <line track="3" type="reac">
+      <lipsync timecode="01:00:05:00" type="in_close"/>
+      <text>ah</text>
+    </line>
+  </body>
+</detx>

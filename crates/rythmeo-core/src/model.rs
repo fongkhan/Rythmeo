@@ -81,6 +81,46 @@ pub struct Sign {
     pub anchor: Option<usize>,
 }
 
+/// Espace de noms des marques du contrat avec DDD.
+pub const DDD_NS: &str = "urn:ddd:detx:1";
+
+/// Marques « ddd: » d'une phrase, gardées telles quelles.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LineExt {
+    pub id: Option<String>,
+    pub tmp: Option<String>,
+    /// Attributs « ddd: » que cette version ne connaît pas.
+    pub other: Vec<(String, String)>,
+    /// Marque temporaire d'avant l'envoi en préparation, à rendre s'il n'a pas lieu. Jamais écrite.
+    pub was: Option<Option<String>>,
+}
+
+/// Marques « ddd: » du document, gardées telles quelles.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DocExt {
+    /// Adresse de l'espace de noms, celle du fichier lu.
+    pub ns: String,
+    pub export: Option<String>,
+    pub other: Vec<(String, String)>,
+}
+
+impl LineExt {
+    pub fn is_empty(&self) -> bool {
+        self.id.is_none() && self.tmp.is_none() && self.other.is_empty()
+    }
+
+    /// Change la marque temporaire pour un envoi, en gardant celle d'avant.
+    pub fn set_tmp(&mut self, tmp: Option<String>) {
+        let before = std::mem::replace(&mut self.tmp, tmp);
+        self.was.get_or_insert(before);
+    }
+}
+
+/// Une marque temporaire a 32 caractères au plus, parmi `A-Z a-z 0-9 _ -`.
+pub fn valid_tmp(s: &str) -> bool {
+    (1..=32).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Line {
     pub role: Option<String>,
@@ -90,6 +130,7 @@ pub struct Line {
     pub text: String,
     /// Toujours triés par image.
     pub signs: Vec<Sign>,
+    pub ddd: Option<LineExt>,
 }
 
 impl Line {
@@ -115,6 +156,23 @@ impl Line {
     /// Texte sans espaces superflues, pour le script et les exports.
     pub fn clean_text(&self) -> String {
         clean(&self.text)
+    }
+    /// Remplace la marque temporaire par l'identifiant de DDD ; les attributs inconnus restent.
+    pub fn graft(&mut self, ids: &std::collections::HashMap<String, String>) {
+        self.ddd = self.ddd.take().and_then(|d| {
+            let id = d.tmp.and_then(|t| ids.get(&t).cloned());
+            Some(LineExt { id, other: d.other, ..Default::default() }).filter(|d| !d.is_empty())
+        });
+    }
+    /// Rend la marque temporaire d'avant l'envoi en préparation.
+    pub fn unmark(&mut self) {
+        let Some(d) = &mut self.ddd else { return };
+        if let Some(tmp) = d.was.take() {
+            d.tmp = tmp;
+        }
+        if d.is_empty() {
+            self.ddd = None;
+        }
     }
     pub fn sort_signs(&mut self) {
         self.signs.sort_by_key(|s| s.frame);
@@ -210,6 +268,7 @@ pub struct Document {
     pub shots: Vec<i64>,
     pub bookmarks: Vec<Bookmark>,
     pub first_loop: i32,
+    pub ddd: Option<DocExt>,
 }
 
 pub const PALETTE: [[u8; 3]; 16] = [
@@ -222,6 +281,69 @@ pub const PALETTE: [[u8; 3]; 16] = [
 impl Document {
     pub fn new() -> Self {
         Document { first_loop: 1, ..Default::default() }
+    }
+
+    /// Vrai si le document ou une phrase porte une marque « ddd: ».
+    pub fn is_marked(&self) -> bool {
+        self.ddd.as_ref().is_some_and(|d| d.export.is_some() || !d.other.is_empty())
+            || self.lines.iter().any(|l| l.ddd.as_ref().is_some_and(|d| !d.is_empty()))
+    }
+
+    /// Identifiant de l'envoi à DDD, si la détection a été envoyée.
+    pub fn export_id(&self) -> Option<&str> {
+        self.ddd.as_ref().and_then(|d| d.export.as_deref())
+    }
+
+    /// Faux si les marques du fichier viennent d'un autre espace de noms : DDD n'y verrait rien.
+    pub fn marks_are_ours(&self) -> bool {
+        self.ddd.as_ref().is_none_or(|d| d.ns == DDD_NS)
+    }
+
+    /// Copie à envoyer à DDD : seulement des marques temporaires, aucun chemin de cet ordinateur.
+    /// `self` doit avoir été marqué.
+    pub fn to_send(&self) -> Document {
+        let mut d = self.clone();
+        d.ddd = Some(DocExt { ns: DDD_NS.into(), ..Default::default() });
+        d.header.video.clear();
+        d.header.audio.clear();
+        for l in &mut d.lines {
+            l.ddd = l.ddd.take().map(|x| LineExt { tmp: x.tmp, ..Default::default() });
+        }
+        d
+    }
+
+    /// Range les identifiants rendus par DDD : `ids` va de la marque temporaire à l'identifiant.
+    /// Ceux d'un envoi précédent, qui visent une autre vidéo, s'en vont.
+    pub fn graft(&mut self, export: &str, ids: &std::collections::HashMap<String, String>) {
+        let other = self.ddd.take().filter(|d| d.ns == DDD_NS).map(|d| d.other).unwrap_or_default();
+        self.ddd = Some(DocExt { ns: DDD_NS.into(), export: Some(export.into()), other });
+        for l in &mut self.lines {
+            l.graft(ids);
+        }
+    }
+
+    /// Donne à chaque phrase une marque temporaire valide et unique ; celles qui conviennent restent.
+    pub fn mark_lines(&mut self) {
+        self.ddd.get_or_insert_with(|| DocExt { ns: DDD_NS.into(), ..Default::default() });
+        let mut seen: std::collections::HashSet<String> = Default::default();
+        let mut missing = Vec::new();
+        for (i, l) in self.lines.iter().enumerate() {
+            match l.ddd.as_ref().and_then(|d| d.tmp.as_deref()) {
+                Some(t) if valid_tmp(t) && seen.insert(t.to_string()) => {}
+                _ => missing.push(i),
+            }
+        }
+        let mut n = 0;
+        for i in missing {
+            let tmp = loop {
+                n += 1;
+                let t = format!("t{n}");
+                if seen.insert(t.clone()) {
+                    break t;
+                }
+            };
+            self.lines[i].ddd.get_or_insert_default().set_tmp(Some(tmp));
+        }
     }
 
     pub fn role(&self, id: &str) -> Option<&Role> {

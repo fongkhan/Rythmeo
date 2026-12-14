@@ -1,35 +1,70 @@
 //! Sortie audio : FFmpeg décode et change la vitesse, cpal restitue.
 
 use crate::command;
+use crate::voices::Voices;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
 use std::io::Read;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Son à lire : fichier, piste, instant de départ (négatif : silence avant le début du fichier), volume.
+pub struct Input {
+    pub path: PathBuf,
+    pub track: usize,
+    pub start: f64,
+    pub gain: f32,
+}
 
 struct Session {
     buf: Mutex<VecDeque<[f32; 2]>>,
-    /// Échantillons de silence restant à jouer avant le début du fichier.
-    silence: AtomicU64,
     played: AtomicU64,
     stop: AtomicBool,
     rate: f64,
 }
 
+/// Bip du décompte : échantillons restants, fréquence, position.
+type Beep = (u32, f32, u32);
+
 struct Shared {
+    beep: Mutex<Option<Beep>>,
+    rate: f32,
     session: Mutex<Option<Arc<Session>>>,
     volume: AtomicU32,
     /// Délai annoncé par la carte son, en microsecondes.
     latency: AtomicU32,
     /// Délai ajouté par l'utilisateur (Bluetooth…), en microsecondes.
     extra: AtomicU32,
+    /// La carte son a signalé une erreur : elle ne demandera plus rien.
+    broken: AtomicBool,
+    opened: Instant,
+    /// Dernière demande de la carte son, en millisecondes depuis l'ouverture.
+    asked: AtomicU64,
+}
+
+/// Une sortie vivante demande du son en continu, même à l'arrêt ; au-delà de ce silence, elle est perdue.
+const LOST: Duration = Duration::from_millis(1000);
+
+impl Shared {
+    fn new(rate: u32) -> Shared {
+        Shared {
+            beep: Mutex::new(None), rate: rate as f32, session: Mutex::new(None), volume: AtomicU32::new(1f32.to_bits()), latency: AtomicU32::new(0), extra: AtomicU32::new(0),
+            broken: AtomicBool::new(false), opened: Instant::now(), asked: AtomicU64::new(0),
+        }
+    }
+
+    fn lost(&self, since_open: Duration) -> bool {
+        self.broken.load(Relaxed) || since_open.saturating_sub(Duration::from_millis(self.asked.load(Relaxed))) > LOST
+    }
 }
 
 pub struct AudioOut {
     shared: Arc<Shared>,
     sample_rate: u32,
+    /// Nom de la sortie ouverte.
+    device: String,
     _stream: cpal::Stream,
 }
 
@@ -39,7 +74,8 @@ impl AudioOut {
         let dev = cpal::default_host().default_output_device().ok_or("Aucune sortie audio.")?;
         let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
         let (sample_rate, channels) = (cfg.sample_rate().0, cfg.channels() as usize);
-        let shared = Arc::new(Shared { session: Mutex::new(None), volume: AtomicU32::new(1f32.to_bits()), latency: AtomicU32::new(0), extra: AtomicU32::new(0) });
+        let device = dev.name().unwrap_or_default();
+        let shared = Arc::new(Shared::new(sample_rate));
         let s2 = shared.clone();
         use cpal::SampleFormat as F;
         let c = cfg.config();
@@ -53,7 +89,23 @@ impl AudioOut {
             f => return Err(format!("Format de sortie non pris en charge : {f:?}")),
         }.map_err(|e| e.to_string())?;
         stream.play().map_err(|e| e.to_string())?;
-        Ok(AudioOut { shared, sample_rate, _stream: stream })
+        Ok(AudioOut { shared, sample_rate, device, _stream: stream })
+    }
+
+    /// Vrai si la carte son ne joue plus : débranchée, réglages changés, pilote relancé… Il faut la rouvrir.
+    pub fn lost(&self) -> bool {
+        self.shared.lost(self.shared.opened.elapsed())
+    }
+
+    /// Fait comme si la carte son s'était arrêtée, pour les essais.
+    #[doc(hidden)]
+    pub fn simulate_loss(&self) {
+        self.shared.broken.store(true, Relaxed);
+    }
+
+    /// Vrai si la sortie par défaut de l'ordinateur n'est plus celle-ci.
+    pub fn moved(&self) -> bool {
+        cpal::default_host().default_output_device().and_then(|d| d.name().ok()).is_some_and(|n| n != self.device)
     }
 
     pub fn set_volume(&self, v: f32) {
@@ -70,40 +122,72 @@ impl AudioOut {
         (self.shared.latency.load(Relaxed) + self.shared.extra.load(Relaxed)) as f64 / 1e6
     }
 
-    /// Lance la lecture à `start` secondes (négatif : silence avant le début du fichier).
-    pub fn play(&self, path: &Path, track: usize, start: f64, rate: f64) -> Result<(), String> {
+    /// Bip court, par-dessus le reste.
+    pub fn beep(&self, hertz: f32) {
+        *self.shared.beep.lock().unwrap() = Some((self.sample_rate * 3 / 20, hertz, 0));
+    }
+
+    /// Lance la lecture de sons mêlés, qui partent du même instant, avec des voix à partir de l'instant donné du film.
+    /// Sans son : du silence, sous les voix.
+    pub fn play(&self, inputs: &[Input], voices: Option<(Voices, f64)>, rate: f64) -> Result<(), String> {
         self.stop();
         let sr = self.sample_rate;
-        let mut c = command("ffmpeg");
-        c.args(["-v", "error", "-nostdin"]);
-        if start > 0.0 {
-            c.args(["-ss", &format!("{start:.6}")]);
+        let mut child = None;
+        let mut silence = 0;
+        if let Some(first) = inputs.first() {
+            let start = first.start;
+            let mut c = command("ffmpeg");
+            c.args(["-v", "error", "-nostdin"]);
+            for i in inputs {
+                if i.start > 0.0 {
+                    c.args(["-ss", &format!("{:.6}", i.start)]);
+                }
+                c.arg("-i").arg(&i.path);
+            }
+            c.args(["-filter_complex", &mix_filter(inputs, rate), "-map", "[son]"]);
+            c.args(["-ac", "2", "-ar", &sr.to_string(), "-f", "f32le", "pipe:1"]);
+            child = Some(c.spawn().map_err(|e| format!("FFmpeg est introuvable ({e})."))?);
+            silence = (-start / rate * sr as f64).max(0.0) as u64;
         }
-        c.arg("-i").arg(path).args(["-map", &format!("0:a:{track}"), "-vn"]);
-        let af = tempo_filter(rate);
-        if !af.is_empty() {
-            c.args(["-af", &af]);
-        }
-        c.args(["-ac", "2", "-ar", &sr.to_string(), "-f", "f32le", "pipe:1"]);
-        let mut child = c.spawn().map_err(|e| format!("FFmpeg est introuvable ({e})."))?;
-        let mut out = child.stdout.take().unwrap();
-        let silence = (-start / rate * sr as f64).max(0.0) as u64;
-        let session = Arc::new(Session { buf: Mutex::default(), silence: AtomicU64::new(silence), played: AtomicU64::new(0), stop: AtomicBool::new(false), rate });
+        let session = Arc::new(Session { buf: Mutex::default(), played: AtomicU64::new(0), stop: AtomicBool::new(false), rate });
         let s = session.clone();
         std::thread::Builder::new().name("audio".into()).spawn(move || {
-            let mut chunk = [0u8; 8192];
-            while !s.stop.load(Relaxed) && out.read_exact(&mut chunk).is_ok() {
-                let frames = chunk.chunks_exact(8).map(|b| {
-                    let f = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
-                    [f(0), f(4)]
-                });
+            let mut out = child.as_mut().and_then(|c| c.stdout.take());
+            let mut voices = voices;
+            let mut sent = 0u64;
+            let mut bytes = [0u8; 8192];
+            while !s.stop.load(Relaxed) {
+                let mut frames = vec![[0f32; 2]; 1024];
+                let quiet = silence.min(frames.len() as u64) as usize;
+                silence -= quiet as u64;
+                let room = &mut bytes[..(frames.len() - quiet) * 8];
+                let got = out.as_mut().map_or(0, |o| read_full(o, room));
+                if got < room.len() {
+                    // Son plus court que le film : la lecture continue en silence.
+                    out = None;
+                }
+                for (f, b) in frames[quiet..].iter_mut().zip(room[..got].chunks_exact(8)) {
+                    let at = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+                    *f = [at(0), at(4)];
+                }
+                if let Some((v, from)) = &mut voices {
+                    let mut mono = [0f32; 1024];
+                    v.mix(*from + sent as f64 / sr as f64, sr as f64, &mut mono);
+                    for (f, m) in frames.iter_mut().zip(mono) {
+                        f[0] += m;
+                        f[1] += m;
+                    }
+                }
+                sent += frames.len() as u64;
                 s.buf.lock().unwrap().extend(frames);
                 while !s.stop.load(Relaxed) && s.buf.lock().unwrap().len() > sr as usize / 2 {
                     std::thread::sleep(Duration::from_millis(15));
                 }
             }
-            let _ = child.kill();
-            let _ = child.wait();
+            if let Some(mut c) = child {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
         }).map_err(|e| e.to_string())?;
         *self.shared.session.lock().unwrap() = Some(session);
         Ok(())
@@ -117,11 +201,27 @@ impl AudioOut {
 
     /// Durée de média entendue depuis `play`, en secondes ; `None` tant que rien ne s'entend.
     pub fn elapsed(&self) -> Option<f64> {
+        // Une sortie perdue n'avance plus : la lecture suit alors sa propre horloge.
+        if self.lost() {
+            return None;
+        }
         let g = self.shared.session.lock().unwrap();
         let s = g.as_ref()?;
         let n = s.played.load(Relaxed);
         heard(n as f64 / self.sample_rate as f64, self.latency()).map(|t| t * s.rate)
     }
+}
+
+/// Mélange des sons, à la vitesse voulue.
+fn mix_filter(inputs: &[Input], rate: f64) -> String {
+    let mut f: String = inputs.iter().enumerate().map(|(k, i)| format!("[{k}:a:{}]volume={:.3}[s{k}];", i.track, i.gain)).collect();
+    f.extend((0..inputs.len()).map(|k| format!("[s{k}]")));
+    f += &format!("amix=inputs={}:duration=longest:normalize=0", inputs.len());
+    let tempo = tempo_filter(rate);
+    if !tempo.is_empty() {
+        f += &format!(",{tempo}");
+    }
+    f + "[son]"
 }
 
 /// Secondes entendues, sur `sent` secondes confiées à la carte son.
@@ -135,10 +235,24 @@ impl Drop for AudioOut {
     }
 }
 
+/// Lit jusqu'à remplir `b`, ou jusqu'à la fin.
+fn read_full(r: &mut impl Read, b: &mut [u8]) -> usize {
+    let mut n = 0;
+    while n < b.len() {
+        match r.read(&mut b[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    n / 8 * 8
+}
+
 /// Garde le système audio de Windows (COM) ouvert jusqu'à la fin du processus.
 /// cpal conserve un énumérateur global, mais referme COM avec le fil qui l'a ouvert : sans carte son
 /// pour le retenir, l'énumérateur pourrait désigner une bibliothèque déjà déchargée.
-fn keep_audio_system() {
+pub(crate) fn keep_audio_system() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -161,7 +275,9 @@ where
     T: cpal::SizedSample + cpal::FromSample<f32>,
 {
     let mut mix: Vec<f32> = Vec::new();
+    let failed = shared.clone();
     dev.build_output_stream(cfg, move |out: &mut [T], info: &cpal::OutputCallbackInfo| {
+        shared.asked.store(shared.opened.elapsed().as_millis() as u64, Relaxed);
         let t = info.timestamp();
         // Un délai absurde vient d'un pilote qui ne sait pas le dire.
         if let Some(d) = t.playback.duration_since(&t.callback).filter(|d| d.as_millis() < 1000) {
@@ -172,22 +288,37 @@ where
         for (o, s) in out.iter_mut().zip(&mix) {
             *o = T::from_sample(s.clamp(-1.0, 1.0));
         }
-    }, |_| {}, None)
+    }, move |_| failed.broken.store(true, Relaxed), None)
 }
 
 fn fill(shared: &Shared, out: &mut [f32], channels: usize) {
     out.fill(0.0);
+    session(shared, out, channels);
+    let mut beep = shared.beep.lock().unwrap();
+    if let Some((left, hertz, n)) = &mut *beep {
+        for frame in out.chunks_mut(channels) {
+            if *left == 0 {
+                break;
+            }
+            // Attaque et chute de quelques millisecondes, sans claquement.
+            let shape = (*n as f32 / 400.0).min(*left as f32 / 2000.0).min(1.0);
+            let v = 0.2 * shape * (*n as f32 * *hertz * std::f32::consts::TAU / shared.rate).sin();
+            frame.iter_mut().take(2).for_each(|x| *x += v);
+            *left -= 1;
+            *n += 1;
+        }
+    }
+    if beep.is_some_and(|b| b.0 == 0) {
+        *beep = None;
+    }
+}
+
+fn session(shared: &Shared, out: &mut [f32], channels: usize) {
     let Some(s) = shared.session.lock().unwrap().clone() else { return };
     let v = f32::from_bits(shared.volume.load(Relaxed));
     let mut buf = s.buf.lock().unwrap();
-    let mut silence = s.silence.load(Relaxed);
     let mut n = 0;
     for frame in out.chunks_mut(channels) {
-        if silence > 0 {
-            silence -= 1;
-            n += 1;
-            continue;
-        }
         let Some([l, r]) = buf.pop_front() else { break };
         n += 1;
         if channels == 1 {
@@ -197,7 +328,6 @@ fn fill(shared: &Shared, out: &mut [f32], channels: usize) {
             frame[1] = r * v;
         }
     }
-    s.silence.store(silence, Relaxed);
     s.played.fetch_add(n, Relaxed);
 }
 
@@ -221,11 +351,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_dead_output_is_noticed() {
+        let s = Shared::new(48_000);
+        let ms = Duration::from_millis;
+        assert!(!s.lost(ms(900)), "elle s'ouvre");
+        assert!(s.lost(ms(1100)), "elle n'a jamais rien demandé");
+        s.asked.store(60_000, Relaxed);
+        assert!(!s.lost(ms(60_020)) && !s.lost(ms(59_990)) && s.lost(ms(61_500)));
+        s.broken.store(true, Relaxed);
+        assert!(s.lost(ms(60_000)), "erreur signalée");
+    }
+
+    #[test]
     fn sound_is_heard_after_the_latency() {
         assert_eq!(heard(0.0, 0.0), None);
         assert_eq!(heard(0.1, 0.25), None, "pas encore entendu");
         assert!((heard(0.5, 0.2).unwrap() - 0.3).abs() < 1e-9);
         assert_eq!(heard(0.01, 0.0), Some(0.01));
+    }
+
+    #[test]
+    fn sounds_are_mixed() {
+        let i = |track, gain| Input { path: "x".into(), track, start: 0.0, gain };
+        assert_eq!(mix_filter(&[i(2, 1.0)], 1.0), "[0:a:2]volume=1.000[s0];[s0]amix=inputs=1:duration=longest:normalize=0[son]");
+        assert_eq!(mix_filter(&[i(0, 1.0), i(0, 0.25)], 3.0), "[0:a:0]volume=1.000[s0];[1:a:0]volume=0.250[s1];[s0][s1]amix=inputs=2:duration=longest:normalize=0,atempo=3.000000[son]");
     }
 
     #[test]
