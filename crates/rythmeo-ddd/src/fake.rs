@@ -195,6 +195,8 @@ pub struct FakeWork {
     polls: usize,
     /// Question à laquelle une annulation en cours aboutit.
     cancel_at: Option<usize>,
+    /// Une annulation a été refusée : même lent, le travail peut finir.
+    refused: bool,
 }
 
 #[derive(Default)]
@@ -559,7 +561,7 @@ impl Ddd {
                 if !ok {
                     return Answer::refusal(404, "introuvable");
                 }
-                self.works.push(FakeWork { id: id.clone(), kind: b["type"].as_str().unwrap().into(), state: "en_file".into(), origin: b["options"]["origine_s"].as_f64().unwrap_or(0.0), polls: 0, cancel_at: None });
+                self.works.push(FakeWork { id: id.clone(), kind: b["type"].as_str().unwrap().into(), state: "en_file".into(), origin: b["options"]["origine_s"].as_f64().unwrap_or(0.0), polls: 0, cancel_at: None, refused: false });
                 Answer::json(202, json!({"travail": id, "etat": "en_file", "position": 1, "estimation_s": 60}))
             }
             (m, [id, more @ ..]) => {
@@ -576,7 +578,7 @@ impl Ddd {
                             Some(_) => {}
                             None if matches!(w.state.as_str(), "en_file" | "en_cours") && w.polls > 1 => {
                                 w.state = match fail {
-                                    _ if slow || w.polls == 2 => "en_cours",
+                                    _ if (slow && !w.refused) || w.polls == 2 => "en_cours",
                                     Some(_) => "echoue",
                                     None => "fini",
                                 }.into();
@@ -589,7 +591,10 @@ impl Ddd {
                         match w.state.as_str() {
                             "en_file" => w.state = "annule".into(),
                             // Le travail continue jusqu'au bout.
-                            "en_cours" if no_cancel => return Answer::refusal(409, "annulations_epuisees"),
+                            "en_cours" if no_cancel => {
+                                w.refused = true;
+                                return Answer::refusal(409, "annulations_epuisees");
+                            }
                             // Le worker le lit entre deux blocs : il se lit encore en cours à la question suivante.
                             "en_cours" => w.cancel_at = Some(w.polls + 2),
                             _ => {

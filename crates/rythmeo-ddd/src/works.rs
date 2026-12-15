@@ -739,7 +739,11 @@ mod tests {
     #[test]
     fn a_refused_cancel_lets_the_work_finish() {
         let b = bench("annulation-refusee", |_, _| None);
-        b.ddd.lock().unwrap().no_cancel = true;
+        // Lent : le travail attend l'annulation, même sur une machine lente, puis finit une fois refusée.
+        {
+            let mut d = b.ddd.lock().unwrap();
+            (d.no_cancel, d.slow) = (true, true);
+        }
         let (p, cancel) = (Progress::default(), AtomicBool::new(false));
         std::thread::scope(|s| {
             s.spawn(|| {
