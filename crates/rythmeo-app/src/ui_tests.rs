@@ -1223,6 +1223,9 @@ fn a_dead_sound_output_is_reopened() {
     let mut h = harness(None);
     h.state_mut().set_video(&v, true);
     settle(&mut h);
+    // Rien n'est ouvert avant la première lecture (sur Mac, cela peut faire demander le micro).
+    assert!(h.state().audio.is_none(), "sortie son ouverte au lancement");
+    h.state_mut().check_sound();
     let alive = |h: &H| h.state().audio.as_ref().is_some_and(|a| !a.lost());
     // À l'arrêt : la lecture suivante la rouvre.
     h.state().audio.as_ref().unwrap().simulate_loss();

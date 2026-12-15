@@ -47,6 +47,8 @@ pub struct App {
     pub audio: Option<AudioOut>,
     /// Dernière réouverture de la sortie audio en pleine lecture.
     sound_retry: Option<Instant>,
+    /// Vrai une fois l'absence de son signalée.
+    sound_said: bool,
     pub audio_file: Option<PathBuf>,
     pub audio_ref: Option<f64>,
     /// Vrai : on écoute le fichier audio associé (VI) ; faux : le son de la vidéo (VO).
@@ -126,6 +128,7 @@ impl App {
             video: None,
             audio: None,
             sound_retry: None,
+            sound_said: false,
             audio_file: None,
             audio_ref: None,
             vi: false,
@@ -177,10 +180,8 @@ impl App {
             heard: Default::default(),
             settings,
         };
-        match AudioOut::new() {
-            Ok(a) => app.audio = Some(a),
-            Err(e) => app.say(format!("Son indisponible : {e}")),
-        }
+        // La sortie son s'ouvre à la première lecture, pas au lancement : sur Mac, une carte son
+        // qui a aussi une entrée fait demander l'accès au micro, et bloquerait le démarrage.
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = cc.egui_ctx.clone();
         std::thread::spawn(move || {
@@ -250,8 +251,11 @@ impl App {
                 self.audio = Some(a);
                 self.apply_volume();
             }
-            // Sans carte son depuis le début : déjà dit au lancement.
-            Err(e) if before => self.say(format!("Son indisponible : {e}")),
+            // Sans carte son depuis le début : dit une seule fois.
+            Err(e) if before || !self.sound_said => {
+                self.sound_said = true;
+                self.say(format!("Son indisponible : {e}"));
+            }
             Err(_) => {}
         }
     }
