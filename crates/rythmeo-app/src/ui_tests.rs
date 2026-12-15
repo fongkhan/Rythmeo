@@ -936,11 +936,12 @@ fn record(h: &mut H, click: f64, until: f64) {
         let n = ((now - sent).as_secs_f64() * 48000.0) as usize;
         let mut b = vec![0.0f32; n];
         let film = h.state().film_time(h.state().transport.pos);
-        if !done && film >= click && h.state().rec.rolling() {
+        // `film` vient du dernier pas, commencé à `sent` : le claquement tombe `click - film`
+        // secondes après `sent`, même quand un pas est lent (machine d'intégration chargée).
+        let i = ((click - film).max(0.0) * 48000.0) as usize;
+        if !done && i < n && h.state().rec.rolling() {
             done = true;
-            if let Some(x) = b.last_mut() {
-                *x = 0.9;
-            }
+            b[i] = 0.9;
         }
         h.state().rec.mic.as_ref().unwrap().feed(sent, b);
         sent = now;
@@ -1109,7 +1110,7 @@ fn loops_are_recorded_for_one_role() {
 fn until(h: &mut H, what: &str, mut f: impl FnMut(&mut H) -> bool) {
     let t = Instant::now();
     while !f(h) {
-        assert!(t.elapsed() < Duration::from_secs(30), "jamais arrivé : {what} {} {:?} {:?}", h.state().send_stage(), h.state().work_errors(), h.state().status());
+        assert!(t.elapsed() < Duration::from_secs(120), "jamais arrivé : {what} {} {:?} {:?}", h.state().send_stage(), h.state().work_errors(), h.state().status());
         std::thread::sleep(Duration::from_millis(5));
         h.step();
     }

@@ -118,7 +118,13 @@ jobs:
 
       - name: Outils
         if: steps.ffmpeg.outputs.cache-hit != 'true'
-        run: brew install --quiet meson ninja nasm pkgconf
+        # meson tire parfois un nouveau Python dont les liens heurtent celui de la machine :
+        # on écrase ces liens et on réessaie une fois.
+        run: |
+          brew install --quiet meson ninja nasm pkgconf || {
+            for f in $(brew deps meson) meson; do brew link --overwrite "$f" || true; done
+            brew install --quiet meson ninja nasm pkgconf
+          }
 
       - name: FFmpeg
         run: |
