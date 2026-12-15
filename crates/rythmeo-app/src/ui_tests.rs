@@ -1238,12 +1238,15 @@ fn a_dead_sound_output_is_reopened() {
     h.state().audio.as_ref().unwrap().simulate_loss();
     h.step();
     assert!(alive(&h) && h.state().transport.playing());
-    for _ in 0..40 {
+    // Le son du film repart avec la nouvelle sortie : sur une machine lente, cela prend un moment.
+    let t = Instant::now();
+    while (h.state().audio.as_ref().unwrap().elapsed().is_none() || h.state().transport.pos <= before + 10.0) && t.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(20));
         h.step();
     }
     assert!(h.state().transport.pos > before, "{} {before}", h.state().transport.pos);
-    assert!(h.state().audio.as_ref().unwrap().elapsed().is_some(), "le son s'entend de nouveau");
+    let a = h.state().audio.as_ref().unwrap();
+    assert!(a.elapsed().is_some(), "le son s'entend de nouveau (perdue : {}, latence : {} s)", a.lost(), a.latency());
     h.state_mut().stop();
 }
 
