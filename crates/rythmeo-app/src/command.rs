@@ -11,7 +11,7 @@ pub enum Cmd {
     TrackStep(i8), Track(u8), Sign(SignKind), Loop, Shot, MoveSign(i64), Delete, DeleteSign, Attach(i64), Detach, DetachAll,
     ChangeKind(SignKind), ToggleEdit, Cancel, DeleteLine, MoveTrack(u8), Off, SetRole(Option<String>), Roles,
     DetectShots, Verify, Stats, Shift, Prefs,
-    PlayPause, PlayLoop, Play(f64), Stop, Step(i64), Sign1(i8), Line(i8), RoleLine(i8), LoopStep(i8),
+    PlayPause, PlayLoop, ReplayLine, Play(f64), Stop, Step(i64), Seconds(i64), Sign1(i8), Line(i8), RoleLine(i8), LoopStep(i8),
     Timestamp, Goto, Mark, DeleteMark, GotoFrame(i64),
     ToggleText, ToggleGrid, ToggleWave, Fullscreen, Zoom(f32), Deinterlace, HighQuality, ControlScreen, Tablets, ActorScreen(Option<usize>), ActorOff, ActorAtStart, ActorImage, ActorRole(Option<String>), ActorZoom(f32),
     SwapAudio, Volume(f32), Mute, Shortcuts, About, FindNext, AudioTrack(usize), OptimizeVideo, ClearCache, Notes, Website, Updates, CheckUpdates,
@@ -54,8 +54,8 @@ pub fn shortcut(key: Key, m: Modifiers, edit: bool) -> Option<Cmd> {
         (Key::M, true, false, false) => Mute,
         (Key::Backspace, false, false, true) => Undo,
         (Key::F3, false, false, false) => FindNext,
-        (Key::PageDown, false, _, false) => Step(if s { 250 } else { 25 }),
-        (Key::PageUp, false, _, false) => Step(if s { -250 } else { -25 }),
+        (Key::PageDown, false, _, false) => Seconds(if s { 10 } else { 1 }),
+        (Key::PageUp, false, _, false) => Seconds(if s { -10 } else { -1 }),
         // Manette jog/shuttle de l'original, vue comme un clavier.
         (Key::F17, false, false, false) => Step(1),
         (Key::F18, false, false, false) => Step(-1),
@@ -129,6 +129,7 @@ pub fn detection_char(c: char) -> Option<Cmd> {
         '+' => Cmd::Zoom(1.25),
         '-' => Cmd::Zoom(0.8),
         'k' => Cmd::PlayLoop,
+        'K' => Cmd::ReplayLine,
         'v' => Cmd::Play(-0.75),
         'b' => Cmd::Play(-0.25),
         'n' => Cmd::Play(0.25),
@@ -164,7 +165,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
         ("Exporter script et croisillé", "Ctrl + E"), ("Exporter les sous-titres", "Ctrl + Maj + E"),
     ]),
     ("Navigation", &[
-        ("Lecture / Pause", "↑ ou Espace"), ("Lecture arrière / Pause", "↓"), ("Lire en boucle la phrase ou la boucle", "K"), ("Enregistrer une voix / Arrêter", "Ctrl + Maj + R"), ("Image précédente / suivante", "Alt + ← / →"),
+        ("Lecture / Pause", "↑ ou Espace"), ("Lecture arrière / Pause", "↓"), ("Lire en boucle la phrase ou la boucle", "K"), ("Réécouter la phrase avec élan", "Maj + K"), ("Enregistrer une voix / Arrêter", "Ctrl + Maj + R"), ("Image précédente / suivante", "Alt + ← / →"),
         ("Signe précédent / suivant", "← / →"), ("Phrase précédente / suivante", "F9 / F10"),
         ("… du rôle courant", "Ctrl + F9 / F10"), ("Boucle précédente / suivante", "F11 / F12"),
         ("Aller au timecode", "Ctrl + G"), ("Marquer la position", "Ctrl + D"),
@@ -176,18 +177,18 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
         ("Début de phrase ouverte / fermée", "2 / Ctrl + 2"), ("Fin de phrase ouverte / fermée", "3 / Ctrl + 3"),
         ("Labiale m, b, p", "4"), ("Demi-labiale f, v, r", "5"), ("Neutre / voyelle I", "6 / Ctrl + 6"),
         ("Voyelle A / voyelle O", "7 / 8"), ("Cul de poule", "9"), ("Boucle / plan", "0 / 1"),
-        ("Déplacer le signe", "Ctrl + ← / →"), ("Supprimer le signe ou la phrase", "Suppr"),
+        ("Déplacer le signe", "Ctrl + ← / →  ou glisser"), ("Déplacer la phrase entière", "Ctrl + glisser"), ("Sans aimant aux plans", "Alt en glissant"), ("Supprimer le signe ou la phrase", "Suppr"),
         ("Accrocher le caractère", "Ctrl + Alt + ← / →"), ("Décrocher tous les signes", "Ctrl + Maj + D"),
     ]),
     ("Phrase et texte", &[
         ("Ouvrir / éditer / fermer la phrase", "Entrée"), ("Réaction : maintenir pendant la lecture", "A E R T U I…"), ("Annuler la saisie", "Échap"), ("Supprimer la phrase", "Ctrl + Suppr"),
         ("Accrocher au signe précédent / suivant", "² / &"), ("Retour à la ligne", "Ctrl + Entrée"),
-        ("Rôles", "Ctrl + R"), ("Voix off", "Ctrl + U"), ("Rechercher / suivant", "Ctrl + F / F3"), ("Remplacer", "Ctrl + H"), ("Vérifier", "F4"),
+        ("Rôles (puis 1 à 9 pour choisir)", "Ctrl + R"), ("Voix off", "Ctrl + U"), ("Rechercher / suivant", "Ctrl + F / F3"), ("Remplacer", "Ctrl + H"), ("Vérifier", "F4"),
         ("Annuler / Rétablir", "Ctrl + Z / Ctrl + Y"),
     ]),
     ("Affichage et son", &[
         ("Texte", "Ctrl + Alt + F9"), ("Grille et signes", "Ctrl + Alt + F10"), ("Plein écran", "Alt + Entrée"),
-        ("Zoom", "+ / -"), ("Volume", "Ctrl + + / -"), ("Couper le son", "Ctrl + M"), ("Basculer VI / VO", "F2"),
+        ("Zoom", "+ / -  ou  Ctrl + molette"), ("± 1 image / ± 1 s sur la bande", "Molette / Maj + molette"), ("Volume", "Ctrl + + / -"), ("Couper le son", "Ctrl + M"), ("Basculer VI / VO", "F2"),
     ]),
 ];
 
@@ -217,6 +218,20 @@ mod tests {
             assert_eq!(shortcut(k, Modifiers::NONE, true), None);
         }
         assert_eq!(shortcut(Key::Enter, Modifiers::NONE, true), Some(Cmd::ToggleEdit));
+    }
+
+    #[test]
+    fn shift_k_replays_the_line() {
+        assert_eq!(detection_char('K'), Some(Cmd::ReplayLine));
+        assert_eq!(detection_char('k'), Some(Cmd::PlayLoop));
+    }
+
+    #[test]
+    fn page_keys_are_seconds() {
+        assert_eq!(shortcut(Key::PageDown, Modifiers::NONE, false), Some(Cmd::Seconds(1)));
+        assert_eq!(shortcut(Key::PageDown, Modifiers::SHIFT, false), Some(Cmd::Seconds(10)));
+        assert_eq!(shortcut(Key::PageUp, Modifiers::NONE, false), Some(Cmd::Seconds(-1)));
+        assert_eq!(shortcut(Key::PageUp, Modifiers::SHIFT, false), Some(Cmd::Seconds(-10)));
     }
 
     #[test]

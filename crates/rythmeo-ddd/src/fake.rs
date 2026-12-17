@@ -159,6 +159,13 @@ fn serve(mut c: TcpStream, seen: &Mutex<Vec<Seen>>, f: &dyn Fn(&Seen, usize) -> 
     }
     let _ = c.write_all(format!("{out}\r\n").as_bytes());
     let _ = c.write_all(&a.body[..a.keep.unwrap_or(a.body.len()).min(a.body.len())]);
+    // curl ferme le premier. Sur la boucle locale de Windows, une fermeture alors que la fin de la réponse
+    // est encore en route perd parfois ces derniers octets : 6 renvois sans réponse, puis la connexion est coupée.
+    // Une réponse tronquée, elle, doit finir par la fermeture du serveur.
+    if a.keep.is_none() {
+        let _ = c.set_read_timeout(Some(Duration::from_secs(5)));
+        while c.read(&mut chunk).is_ok_and(|n| n > 0) {}
+    }
 }
 
 // ---- Un DDD entier ---------------------------------------------------------

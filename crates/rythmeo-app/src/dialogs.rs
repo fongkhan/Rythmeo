@@ -574,11 +574,21 @@ impl App {
                 answer
             }
             Dialog::Roles { sel, then } => {
-                // Flèches et initiale pour choisir sans souris.
+                // Flèches et initiale pour choisir sans souris ; un chiffre choisit et valide.
                 let names: Vec<(String, String)> = self.doc.roles.iter().map(|r| (r.id.clone(), r.name.to_lowercase())).collect();
                 let at = sel.as_ref().and_then(|s| names.iter().position(|n| n.0 == *s));
+                let mut chosen = false;
                 ui.input(|i| {
                     for e in &i.events {
+                        let digit = match e {
+                            egui::Event::Text(t) => t.parse::<usize>().ok().filter(|d| (1..=9).contains(d) && *d <= names.len()),
+                            _ => None,
+                        };
+                        if let Some(d) = digit {
+                            *sel = Some(names[d - 1].0.clone());
+                            chosen = true;
+                            continue;
+                        }
                         let pick = match e {
                             egui::Event::Key { key: Key::ArrowDown, pressed: true, .. } => Some(at.map_or(0, |a| a + 1)),
                             egui::Event::Key { key: Key::ArrowUp, pressed: true, .. } => Some(at.map_or(0, |a| a.saturating_sub(1))),
@@ -593,7 +603,7 @@ impl App {
                         }
                     }
                 });
-                let mut answer = Answer::None;
+                let mut answer = if chosen { Answer::Ok } else { Answer::None };
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(260.0);
@@ -601,8 +611,9 @@ impl App {
                             if self.doc.roles.is_empty() {
                                 ui.weak("Aucun rôle. Cliquez sur « Nouveau ».");
                             }
-                            for r in &self.doc.roles {
-                                let t = egui::RichText::new(format!("{}  ({})", r.name, self.doc.lines_of(&r.id))).color(crate::rythmo::role_color(r.color, self.settings.dark));
+                            for (k, r) in self.doc.roles.iter().enumerate() {
+                                let n = if k < 9 { format!("{}   ", k + 1) } else { "     ".into() };
+                                let t = egui::RichText::new(format!("{n}{}  ({})", r.name, self.doc.lines_of(&r.id))).color(crate::rythmo::role_color(r.color, self.settings.dark));
                                 let resp = ui.selectable_label(sel.as_deref() == Some(&r.id), t);
                                 if resp.clicked() {
                                     *sel = Some(r.id.clone());

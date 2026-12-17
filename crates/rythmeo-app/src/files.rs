@@ -10,7 +10,7 @@ use rythmeo_media::{source, subs};
 use rythmeo_media::video::VideoPlayer;
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 /// Extensions proposées dans les boîtes d'ouverture ; tout autre fichier lisible par FFmpeg convient aussi.
 const VIDEO: &[&str] = &[
@@ -489,13 +489,44 @@ impl App {
         if self.settings.recent.is_empty() {
             ui.weak("Aucun");
         }
-        for p in &self.settings.recent {
-            if ui.button(p.display().to_string()).clicked() {
+        for (p, here) in self.settings.recent.iter().zip(self.recent_present()) {
+            let (name, folder) = recent_label(p);
+            let mut t = eframe::egui::text::LayoutJob::default();
+            let style = ui.style();
+            t.append(&name, 0.0, eframe::egui::TextFormat { color: style.visuals.text_color(), ..Default::default() });
+            t.append(&format!("   {folder}"), 0.0, eframe::egui::TextFormat { color: style.visuals.weak_text_color(), ..Default::default() });
+            // Un fichier déplacé ou effacé reste dans la liste, grisé.
+            let b = ui.add_enabled(here, eframe::egui::Button::new(t));
+            let b = if here { b.on_hover_text(p.display().to_string()) } else { b.on_disabled_hover_text(format!("Introuvable : {}", p.display())) };
+            if b.clicked() {
                 out.push(Cmd::OpenPath(p.clone()));
                 ui.close_menu();
             }
         }
     }
+}
+
+impl App {
+    /// Présence des fichiers récents. Vérifiée au plus toutes les cinq secondes, pas à chaque image : un lecteur
+    /// réseau hors ligne mettrait des secondes à répondre. Un chemin réseau (\\serveur) n'est pas interrogé.
+    pub fn recent_present(&self) -> Vec<bool> {
+        let mut seen = self.recent_seen.borrow_mut();
+        let fresh = seen.as_ref().is_some_and(|(t, list, _)| t.elapsed() < Duration::from_secs(5) && *list == self.settings.recent);
+        if !fresh {
+            let here = self.settings.recent.iter().map(|p| {
+                let s = p.to_string_lossy();
+                s.starts_with(r"\\") || s.starts_with("//") || p.exists()
+            }).collect();
+            *seen = Some((Instant::now(), self.settings.recent.clone(), here));
+        }
+        seen.as_ref().unwrap().2.clone()
+    }
+}
+
+/// Nom d'un fichier récent, puis son dossier.
+fn recent_label(p: &Path) -> (String, String) {
+    let name = p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
+    (name, p.parent().map(|d| d.display().to_string()).unwrap_or_default())
 }
 
 /// Sauvegardes d'un document, de la plus ancienne à la plus récente.
@@ -557,5 +588,16 @@ mod tests {
         assert_eq!(backups(&d, "film").len(), 30);
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 33);
         std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod recent_tests {
+    use super::*;
+
+    #[test]
+    fn a_recent_file_shows_its_name_first() {
+        assert_eq!(recent_label(Path::new("C:/a/b/Film.detx")), ("Film.detx".to_string(), "C:/a/b".to_string()));
+        assert_eq!(recent_label(Path::new("Film.detx")), ("Film.detx".to_string(), String::new()));
     }
 }

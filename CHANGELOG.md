@@ -1,3 +1,14 @@
+Rythmeo 0.8.0
+
+- Page ↑ et Page ↓ avancent d'une seconde (avec Maj : dix secondes), à la cadence réelle du film.
+- Molette : seule, une image ; avec Ctrl, le zoom ; avec Maj, une seconde.
+- Ctrl + glisser déplace une phrase entière, sans dépasser ses voisines ; un seul Ctrl + Z la remet en place.
+- Un signe ou une phrase lâché près d'un changement de plan s'y colle ; Alt l'en empêche.
+- Maj + K réécoute la phrase une fois, avec l'élan d'enregistrement avant.
+- Dans la fenêtre des rôles, les chiffres 1 à 9 choisissent un rôle.
+- Le script se filtre par rôle, par phrases sans texte ou par phrases sans voix gardée.
+- Fichiers récents : le nom vient d'abord, son dossier ensuite ; un fichier introuvable est grisé.
+
 Rythmeo 0.7.0
 
 - Enregistrement des voix (menu Voix) : micro au choix, décompte, élan, prises par phrase ou par boucle, calage automatique et au millième de seconde.

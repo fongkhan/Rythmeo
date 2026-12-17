@@ -74,9 +74,11 @@ DDD garde un envoi prêt 6 h, un résultat 72 h, une vidéo tant qu'elle reste d
 
 ## Nouveautés de cette version
 
-- Enregistrement des voix : prises, calage, contrôle du son, export en WAV et maquette vidéo
-- Liaison facultative avec DDD (offre Studio, Pro ou Bêta Studio) : envoi de la vidéo et de la détection, séparation de la voix et du fond, transcription, rires et souffles, analyse d'une prise avec l'accord du comédien
-- La lecture continue quand le fichier audio associé est plus court que le film
+- Une phrase entière se déplace d'un Ctrl + glisser, et s'aimante aux changements de plan
+- Molette et Page ↑/↓ pour avancer d'une image ou d'une seconde, Ctrl + molette pour zoomer
+- Maj + K réécoute la phrase avec son élan
+- Filtre du script par rôle, phrases sans texte ou sans voix gardée
+- Choix d'un rôle au clavier (1 à 9) et fichiers récents plus lisibles
 
 ## Légendes des captures
 

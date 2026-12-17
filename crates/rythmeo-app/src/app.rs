@@ -84,6 +84,10 @@ pub struct App {
     pub wave: Option<Wave>,
     /// Passage lu en boucle (images).
     pub repeat: Option<(i64, i64)>,
+    /// Image où une réécoute s'arrête.
+    play_until: Option<i64>,
+    /// Phrases montrées dans le script.
+    pub script_filter: crate::views::ScriptFilter,
     pub textures: [Option<(i64, egui::TextureHandle)>; 3],
     pub last_autosave: Instant,
     /// Phrase copiée ou coupée, document d'où elle vient et envoi à DDD de celui-ci.
@@ -91,6 +95,10 @@ pub struct App {
     /// Change à chaque document ouvert.
     pub doc_number: u64,
     pub drag: Option<(usize, usize, Document)>,
+    /// Phrase déplacée entière : (phrase, début d'origine, document avant).
+    drag_line: Option<(usize, i64, Document)>,
+    /// Fichiers récents présents, vérifiés il y a peu : (quand, liste vérifiée, présents).
+    pub recent_seen: std::cell::RefCell<Option<(Instant, Vec<PathBuf>, Vec<bool>)>>,
     status: (String, Instant),
     pub(crate) keys: Vec<Event>,
     key_repeat: bool,
@@ -157,11 +165,15 @@ impl App {
             opening_media: None,
             wave: None,
             repeat: None,
+            play_until: None,
+            script_filter: Default::default(),
             textures: [None, None, None],
             last_autosave: Instant::now(),
             clip: None,
             doc_number: 0,
             drag: None,
+            drag_line: None,
+            recent_seen: Default::default(),
             status: (String::new(), Instant::now()),
             keys: Vec::new(),
             key_repeat: false,
@@ -337,6 +349,20 @@ impl App {
         self.transport.play(rate, audio);
     }
 
+    /// Lit une fois la phrase courante, avec l'élan d'enregistrement avant et une demi-seconde après.
+    fn replay_line(&mut self) {
+        let frame = self.transport.frame();
+        let Some(l) = self.doc.line_at(self.track, frame).map(|i| &self.doc.lines[i]).filter(|l| !l.is_open()) else {
+            return self.say("Aucune phrase terminée à cet endroit.");
+        };
+        let from = (l.start() - (self.settings.rec_preroll as f64 * self.fps()).round() as i64).max(0);
+        let to = l.last_frame() + self.doc.rate.fps as i64 / 2;
+        self.stop();
+        self.transport.seek(from as f64);
+        self.play(1.0);
+        self.play_until = Some(to);
+    }
+
     /// Lit en boucle la phrase courante, sinon la boucle courante, avec une demi-seconde d'élan.
     fn play_loop(&mut self) {
         if self.repeat.is_some() {
@@ -363,6 +389,7 @@ impl App {
 
     pub fn stop(&mut self) {
         self.repeat = None;
+        self.play_until = None;
         if let Some(a) = &self.audio {
             a.stop();
         }
@@ -395,7 +422,7 @@ impl App {
             }
         }
         // Jamais au milieu d'un travail : ni lecture, ni saisie, ni autre boîte de dialogue.
-        let busy = self.dialog.is_some() || self.editing.is_some() || self.transport.playing() || self.opening() || self.drag.is_some() || self.proxy_job.is_some() || self.rec.busy();
+        let busy = self.dialog.is_some() || self.editing.is_some() || self.transport.playing() || self.opening() || self.drag.is_some() || self.drag_line.is_some() || self.proxy_job.is_some() || self.rec.busy();
         if !busy && std::mem::take(&mut self.ask_updates) {
             self.open_dialog_window(Dialog::AskUpdates);
         } else if !busy {
@@ -480,6 +507,9 @@ impl App {
             self.play(1.0);
             self.repeat = Some((from, to));
             return;
+        }
+        if self.play_until.is_some_and(|u| self.transport.frame() >= u) {
+            return self.stop();
         }
         let at_start = self.transport.rate < 0.0 && self.transport.pos <= 0.0;
         let at_end = self.transport.rate > 0.0 && self.video.as_ref().is_some_and(|v| {
@@ -608,7 +638,7 @@ impl App {
                     if let Some(c) = command::shortcut(key, modifiers, self.editing.is_some()) {
                         self.last_key = None;
                         // Maintenir une touche ne répète que les déplacements.
-                        let repeatable = matches!(c, Cmd::Step(_) | Cmd::Sign1(_) | Cmd::Line(_) | Cmd::MoveSign(_) | Cmd::Attach(_) | Cmd::Volume(_) | Cmd::Undo | Cmd::Redo | Cmd::RoleLine(_) | Cmd::LoopStep(_));
+                        let repeatable = matches!(c, Cmd::Step(_) | Cmd::Seconds(_) | Cmd::Sign1(_) | Cmd::Line(_) | Cmd::MoveSign(_) | Cmd::Attach(_) | Cmd::Volume(_) | Cmd::Undo | Cmd::Redo | Cmd::RoleLine(_) | Cmd::LoopStep(_));
                         if !repeat || repeatable {
                             self.run(c, ctx);
                         }
@@ -693,6 +723,10 @@ impl App {
 
     pub fn run(&mut self, cmd: Cmd, ctx: &egui::Context) {
         use Cmd::*;
+        // Une touche pendant un glisser (Ctrl + Z, Ctrl tenu) le termine d'abord : l'historique reste dans l'ordre.
+        if self.drag.is_some() || self.drag_line.is_some() {
+            self.rythmo_action(rythmo::Action::Drop);
+        }
         let (track, frame) = (self.track, self.transport.frame());
         if self.rec.busy() {
             match cmd {
@@ -998,6 +1032,7 @@ impl App {
             }
 
             PlayLoop => self.play_loop(),
+            ReplayLine => self.replay_line(),
             PlayPause => if self.transport.playing() { self.stop() } else { self.play(1.0) },
             Play(r) => if self.transport.rate == r { self.stop() } else { self.play(r) },
             Stop => self.stop(),
@@ -1005,6 +1040,8 @@ impl App {
                 self.stop();
                 self.goto((self.transport.frame() + n).max(0));
             }
+            // À la cadence du film : 24, 25, 30 images…
+            Seconds(n) => self.run(Step(n * self.doc.rate.fps as i64), ctx),
             Sign1(n) => {
                 let m = if n > 0 { self.doc.next_mark(frame) } else { self.doc.prev_mark(frame) };
                 if let Some((f, t)) = m {
@@ -1076,10 +1113,7 @@ impl App {
                 self.fullscreen = !self.fullscreen;
                 ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
             }
-            Zoom(k) => {
-                self.settings.zoom = (self.settings.zoom * k).clamp(1.0, 40.0);
-                self.settings.save();
-            }
+            Zoom(k) => self.zoom_by(k),
             Deinterlace => {
                 self.deinterlace = !self.deinterlace;
                 self.reload_video();
@@ -1307,7 +1341,8 @@ impl App {
                 self.stop();
                 self.drag = Some((i, j, self.doc.clone()));
             }
-            DragSign(f) => {
+            DragSign(f, free) => {
+                let f = if free { f } else { self.doc.snap(f, self.snap_tolerance()) };
                 if let Some((i, j, _)) = self.drag {
                     match self.doc.move_sign(i, j, f) {
                         Ok((ni, _)) => self.drag.as_mut().unwrap().0 = ni,
@@ -1315,9 +1350,36 @@ impl App {
                     }
                 }
             }
+            GrabLine(i) => {
+                self.leave_edit();
+                self.stop();
+                self.drag_line = Some((i, self.doc.lines[i].start(), self.doc.clone()));
+            }
+            DragLine(delta, free) => {
+                if let Some((i, from)) = self.drag_line.as_ref().map(|d| (d.0, d.1)).filter(|d| d.0 < self.doc.lines.len()) {
+                    let l = &self.doc.lines[i];
+                    let (len, mut to) = (l.last_frame() - l.start(), from + delta);
+                    if !free {
+                        // Début ou fin, celui qui est le plus près d'un plan ; à égalité, le début.
+                        let tol = self.snap_tolerance();
+                        let (a, b) = (self.doc.snap(to, tol), self.doc.snap(to + len, tol) - len);
+                        to = [a, b].into_iter().filter(|x| *x != to).min_by_key(|x| (x - to).abs()).unwrap_or(to);
+                    }
+                    // Bloquée contre une voisine : elle y reste, sans message à chaque image.
+                    if let Ok((ni, _)) = self.doc.move_line(i, to) {
+                        self.drag_line.as_mut().unwrap().0 = ni;
+                    }
+                }
+            }
             Drop => {
                 // Un glisser de la bande se termine sur une image entière.
                 self.transport.seek(self.transport.pos.round());
+                if let Some((_, _, before)) = self.drag_line.take() {
+                    if before != self.doc {
+                        self.history.push(before);
+                        self.dirty = true;
+                    }
+                }
                 if let Some((_, _, before)) = self.drag.take() {
                     if before != self.doc {
                         self.history.push(before);
@@ -1334,7 +1396,19 @@ impl App {
                 self.track = t;
                 self.goto(f);
             }
+            Zoom(k) => self.zoom_by(k),
         }
+    }
+
+    /// Aimant des plans : 8 pixels, en images au zoom courant.
+    fn snap_tolerance(&self) -> i64 {
+        (8.0 / self.settings.zoom).ceil() as i64
+    }
+
+    /// Zoom de la bande, gardé dans les réglages.
+    pub fn zoom_by(&mut self, k: f32) {
+        self.settings.zoom = (self.settings.zoom * k).clamp(1.0, 40.0);
+        self.settings.save();
     }
 }
 
@@ -1425,7 +1499,7 @@ impl eframe::App for App {
         self.actor_window(ctx);
         self.show_dialog(ctx);
 
-        if self.transport.playing() || self.drag.is_some() {
+        if self.transport.playing() || self.drag.is_some() || self.drag_line.is_some() {
             ctx.request_repaint();
         } else if self.editing.is_some() || self.video_pending() || self.shot_job.is_some() || self.proxy_job.is_some() || self.opening_media.is_some() || self.wave_growing() || self.rec.alive() {
             ctx.request_repaint_after(Duration::from_millis(16));

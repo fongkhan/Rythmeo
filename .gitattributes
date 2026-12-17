@@ -6,3 +6,5 @@ docs/connexion.md export-ignore
 crates/rythmeo-core/tests/contrat/* -text
 # La fiche d'essai vise les fichiers de cet ordinateur.
 docs/fiche-de-test export-ignore
+# Conception et plans de travail, internes.
+docs/superpowers export-ignore

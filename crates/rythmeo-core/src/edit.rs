@@ -330,6 +330,27 @@ impl Document {
         Ok((self.resort(line), to))
     }
 
+    /// Déplace une phrase entière pour qu'elle commence vers `start`. Elle s'arrête au contact de ses voisines
+    /// de piste et ne passe pas avant l'image 0. Renvoie (phrase, début obtenu).
+    pub fn move_line(&mut self, line: usize, start: i64) -> Res<(usize, i64)> {
+        let l = &self.lines[line];
+        let (a, b, track) = (l.start(), l.last_frame(), l.track);
+        let others = || self.lines.iter().enumerate().filter(move |(i, o)| *i != line && o.track == track).map(|(_, o)| o);
+        let lo = others().filter(|o| o.start() < a).map(|o| o.last_frame()).max().unwrap_or(0).max(0);
+        let hi = others().filter(|o| o.start() > a).map(|o| o.start() - (b - a)).min().unwrap_or(i64::MAX);
+        let to = start.clamp(lo, hi.max(lo));
+        if lo > hi || self.overlaps(track, to, to + b - a, Some(line)) {
+            return Err("La phrase en chevaucherait une autre.".into());
+        }
+        self.lines[line].shift(to - a);
+        Ok((self.resort(line), to))
+    }
+
+    /// Changement de plan le plus proche de `frame`, à `tol` images près ; sinon `frame`.
+    pub fn snap(&self, frame: i64, tol: i64) -> i64 {
+        self.shots.iter().copied().filter(|s| (s - frame).abs() <= tol).min_by_key(|s| (s - frame).abs()).unwrap_or(frame)
+    }
+
     pub fn detach_all(&mut self, line: usize) {
         for s in &mut self.lines[line].signs {
             if !s.kind.is_bound() {
@@ -907,5 +928,40 @@ mod tests {
         for s in &states[1..] {
             assert!(h.redo(&mut d) && d == *s);
         }
+    }
+
+    #[test]
+    fn a_whole_line_moves_up_to_its_neighbours() {
+        let mut d = doc(); // 100..150 « Bonjour »
+        d.add_sign(0, 200, InOpen).unwrap();
+        d.add_sign(0, 230, OutOpen).unwrap(); // 200..230
+        let before = d.lines[1].clone();
+        assert_eq!(d.move_line(1, 210).unwrap(), (1, 210));
+        assert_eq!(d.lines[1].signs.iter().map(|s| s.frame - 210).collect::<Vec<_>>(), before.signs.iter().map(|s| s.frame - 200).collect::<Vec<_>>());
+        assert_eq!((d.lines[1].text.as_str(), &d.lines[1].role), (before.text.as_str(), &before.role));
+        // Contre la voisine : s'arrête au contact, sans erreur.
+        assert_eq!(d.move_line(1, 120).unwrap(), (1, 150));
+        assert_eq!(d.move_line(0, 9000).unwrap(), (0, 100), "bloquée par la phrase qui la suit");
+        assert_eq!(d.move_line(0, -50).unwrap(), (0, 0), "pas avant le début");
+    }
+
+    #[test]
+    fn an_open_line_moves_too() {
+        let mut d = doc();
+        d.add_sign(0, 300, InOpen).unwrap();
+        assert!(d.lines[1].is_open());
+        assert_eq!(d.move_line(1, 400).unwrap(), (1, 400));
+        assert_eq!(d.move_line(1, 10).unwrap(), (1, 150));
+    }
+
+    #[test]
+    fn signs_snap_to_near_shots() {
+        let mut d = Document::new();
+        d.add_shot(100).unwrap();
+        d.add_shot(200).unwrap();
+        assert_eq!(d.snap(103, 4), 100);
+        assert_eq!(d.snap(197, 4), 200);
+        assert_eq!(d.snap(105, 4), 105, "trop loin");
+        assert_eq!(d.snap(150, 60), 100, "le plus proche, à égalité le premier");
     }
 }

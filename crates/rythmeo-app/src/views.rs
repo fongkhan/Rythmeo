@@ -111,15 +111,15 @@ impl App {
                 ui.set_min_width(290.0);
                 item(ui, o, "Lecture / Pause", "Espace", Cmd::PlayPause);
                 item(ui, o, "Lecture en boucle", "K", Cmd::PlayLoop);
+                item(ui, o, "Réécouter la phrase avec élan", "Maj+K", Cmd::ReplayLine);
                 item(ui, o, "Lecture inverse", "Bas", Cmd::Play(-1.0));
                 item(ui, o, "Stop", "", Cmd::Stop);
                 item(ui, o, "Image suivante", "Alt+Droite", Cmd::Step(1));
                 item(ui, o, "Image précédente", "Alt+Gauche", Cmd::Step(-1));
-                let s = self.doc.rate.fps as i64;
-                item(ui, o, "Une seconde plus tard", "Page bas", Cmd::Step(s));
-                item(ui, o, "Une seconde plus tôt", "Page haut", Cmd::Step(-s));
-                item(ui, o, "Dix secondes plus tard", "Maj+Page bas", Cmd::Step(10 * s));
-                item(ui, o, "Dix secondes plus tôt", "Maj+Page haut", Cmd::Step(-10 * s));
+                item(ui, o, "Une seconde plus tard", "Page bas", Cmd::Seconds(1));
+                item(ui, o, "Une seconde plus tôt", "Page haut", Cmd::Seconds(-1));
+                item(ui, o, "Dix secondes plus tard", "Maj+Page bas", Cmd::Seconds(10));
+                item(ui, o, "Dix secondes plus tôt", "Maj+Page haut", Cmd::Seconds(-10));
                 ui.menu_button("Vitesse", |ui| {
                     for r in [-10.0, -3.0, -1.0, -0.75, -0.5, -0.25, -0.125, 0.125, 0.25, 0.5, 0.75, 1.0, 3.0, 10.0f64] {
                         item(ui, o, &format!("{} × {}", if r < 0.0 { "Arrière" } else { "Avant" }, r.abs()), "", Cmd::Play(r));
@@ -502,10 +502,52 @@ impl App {
         });
     }
 
+    /// Vrai si le script montre la phrase `i` avec ce filtre.
+    pub fn script_shows_with(&self, f: &ScriptFilter, i: usize) -> bool {
+        let l = &self.doc.lines[i];
+        match f {
+            ScriptFilter::All => true,
+            // Un rôle supprimé depuis ne cache rien.
+            ScriptFilter::Role(r) => self.doc.role(r).is_none() || l.role.as_deref() == Some(r.as_str()),
+            ScriptFilter::NoText => l.clean_text().trim().is_empty(),
+            ScriptFilter::NoVoice => self.line_voice(i) != Some(true),
+        }
+    }
+
+    pub fn script_shows(&self, i: usize) -> bool {
+        self.script_shows_with(&self.script_filter, i)
+    }
+
+    fn script_filter_choice(&mut self, ui: &mut Ui) {
+        if matches!(&self.script_filter, ScriptFilter::Role(r) if self.doc.role(r).is_none()) {
+            self.script_filter = ScriptFilter::All;
+        }
+        let label = |f: &ScriptFilter| match f {
+            ScriptFilter::All => "Toutes les phrases".to_string(),
+            ScriptFilter::Role(r) => self.doc.role(r).map_or_else(String::new, |r| format!("Rôle : {}", r.name)),
+            ScriptFilter::NoText => "Sans texte".into(),
+            ScriptFilter::NoVoice => "Sans voix gardée".into(),
+        };
+        let mut choices = vec![ScriptFilter::All];
+        choices.extend(self.doc.roles.iter().map(|r| ScriptFilter::Role(r.id.clone())));
+        choices.extend([ScriptFilter::NoText, ScriptFilter::NoVoice]);
+        let mut pick = self.script_filter.clone();
+        egui::ComboBox::from_id_salt("filtre-script").width(ui.available_width() - 8.0).selected_text(label(&pick)).show_ui(ui, |ui| {
+            for c in choices {
+                let t = label(&c);
+                ui.selectable_value(&mut pick, c, t);
+            }
+        });
+        self.script_filter = pick;
+    }
+
     fn script(&mut self, ui: &mut Ui) {
         enum Row {
             Loop(usize),
             Line(usize),
+        }
+        if !self.doc.lines.is_empty() {
+            self.script_filter_choice(ui);
         }
         let mut rows = Vec::with_capacity(self.doc.lines.len() + self.doc.loops.len());
         let mut next = 0;
@@ -514,7 +556,10 @@ impl App {
                 rows.push(Row::Loop(next));
                 next += 1;
             }
-            rows.push(Row::Line(i));
+            // Les boucles restent, comme repères.
+            if self.script_shows(i) {
+                rows.push(Row::Line(i));
+            }
         }
         rows.extend((next..self.doc.loops.len()).map(Row::Loop));
         if rows.is_empty() {
@@ -654,4 +699,15 @@ fn test_card(ui: &Ui, rect: Rect, text: &str) {
         p.rect_filled(r, 0.0, Color32::from_rgb(c.0, c.1, c.2).gamma_multiply(0.45));
     }
     p.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(30.0), Color32::WHITE);
+}
+
+/// Phrases montrées dans le script.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum ScriptFilter {
+    #[default]
+    All,
+    /// Identifiant du rôle.
+    Role(String),
+    NoText,
+    NoVoice,
 }

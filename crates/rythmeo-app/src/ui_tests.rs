@@ -1884,3 +1884,191 @@ fn store_shots() {
     shot(&mut h, "5-voix");
     h.state_mut().close_takes();
 }
+
+#[test]
+fn page_keys_follow_the_frame_rate() {
+    let mut h = harness(None);
+    h.state_mut().doc.rate = rythmeo_core::Rate { fps: 30, drop: false };
+    h.state_mut().goto(1000);
+    key(&mut h, Key::PageDown, Modifiers::NONE);
+    assert_eq!(h.state().transport.frame(), 1030);
+    key(&mut h, Key::PageUp, Modifiers::SHIFT);
+    assert_eq!(h.state().transport.frame(), 730);
+}
+
+#[test]
+fn the_wheel_zoom_is_kept() {
+    let mut h = harness(None);
+    h.state_mut().settings.zoom = 8.0;
+    h.state_mut().rythmo_action(crate::rythmo::Action::Zoom(1.25));
+    assert_eq!(h.state().settings.zoom, 10.0);
+    h.state_mut().rythmo_action(crate::rythmo::Action::Zoom(100.0));
+    assert_eq!(h.state().settings.zoom, 40.0, "borné comme le zoom du clavier");
+}
+
+#[test]
+fn a_digit_picks_the_role() {
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    let t0 = dubbing(&mut h);
+    // Le 2 est le deuxième rôle de la liste, telle qu'elle s'affiche.
+    let second = Some(h.state().doc.roles[1].id.clone());
+    h.state_mut().doc.lines[0].role = None;
+    h.state_mut().track = 0;
+    h.state_mut().goto(t0 + 60);
+    h.state_mut().run(Cmd::Roles, &ctx);
+    h.step();
+    h.input_mut().events.push(Event::Text("2".into()));
+    h.step();
+    h.step();
+    assert!(h.state().dialog.is_none(), "le chiffre valide");
+    assert_eq!(h.state().doc.lines[0].role, second);
+    assert_eq!(h.state().doc.lines.len(), 2, "le chiffre ne pose pas de signe");
+}
+
+#[test]
+fn shift_k_replays_once_with_preroll() {
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    let t0 = dubbing(&mut h);
+    h.state_mut().settings.rec_preroll = 2.0;
+    h.state_mut().track = 0;
+    h.state_mut().goto(t0 + 60);
+    h.state_mut().run(Cmd::ReplayLine, &ctx);
+    // Phrase de t0+50 à t0+75 : deux secondes d'élan à 25 i/s, une demi-seconde après la fin.
+    assert_eq!(h.state().transport.frame(), t0);
+    assert!(h.state().transport.playing());
+    h.state_mut().transport.seek((t0 + 88) as f64);
+    h.step();
+    assert!(!h.state().transport.playing(), "s'arrête après la fin");
+    assert!(h.state().transport.frame() >= t0 + 87, "sans revenir en arrière");
+    // Sans phrase sous la tête : rien ne joue.
+    h.state_mut().goto(t0 + 300);
+    h.state_mut().run(Cmd::ReplayLine, &ctx);
+    assert!(!h.state().transport.playing());
+}
+
+#[test]
+fn script_filter_keeps_matching_lines() {
+    use crate::views::ScriptFilter;
+    let mut h = harness(None);
+    h.state_mut().goto(90000);
+    h.state_mut().doc.header.timestamp = 90000;
+    let t0 = dubbing(&mut h);
+    let zoe = h.state().doc.lines[0].role.clone().unwrap();
+    // Une troisième phrase, de Zoé, sans texte.
+    h.state_mut().doc.lines.push(rythmeo_core::Line {
+        role: Some(zoe.clone()),
+        signs: vec![
+            rythmeo_core::Sign { frame: t0 + 150, kind: SignKind::InOpen, anchor: None },
+            rythmeo_core::Sign { frame: t0 + 175, kind: SignKind::OutOpen, anchor: None },
+        ],
+        ..Default::default()
+    });
+    h.state_mut().track = 0;
+    h.state_mut().goto(t0 + 60);
+    record(&mut h, 2.0, 99.0);
+    assert_eq!(h.state().line_voice(0), Some(true));
+    let shown = |h: &H, f: ScriptFilter| -> Vec<usize> { (0..h.state().doc.lines.len()).filter(|&i| h.state().script_shows_with(&f, i)).collect() };
+    assert_eq!(shown(&h, ScriptFilter::All), [0, 1, 2]);
+    assert_eq!(shown(&h, ScriptFilter::Role(zoe)), [0, 2]);
+    assert_eq!(shown(&h, ScriptFilter::NoText), [2]);
+    assert_eq!(shown(&h, ScriptFilter::NoVoice), [1, 2]);
+    // Une prise enregistrée mais pas gardée ne compte pas.
+    h.state_mut().rec.takes[0].kept = false;
+    assert_eq!(shown(&h, ScriptFilter::NoVoice), [0, 1, 2]);
+    h.state_mut().rec.takes[0].kept = true;
+    assert_eq!(shown(&h, ScriptFilter::Role("inconnu".into())), [0, 1, 2], "rôle disparu : tout");
+    h.state_mut().script_filter = ScriptFilter::Role(h.state().doc.lines[0].role.clone().unwrap());
+    shot(&mut h, "script-filtre");
+    h.state_mut().script_filter = ScriptFilter::NoText;
+    assert!(h.state().script_shows(2) && !h.state().script_shows(0));
+}
+
+#[test]
+fn a_whole_line_is_dragged_and_snaps() {
+    use crate::rythmo::Action::*;
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    let t0 = dubbing(&mut h);
+    h.state_mut().settings.zoom = 2.0; // 8 pixels = 4 images
+    h.state_mut().doc.add_shot(t0 + 60).unwrap();
+    h.state_mut().doc.add_shot(t0 + 79).unwrap();
+    // Phrase 50..75 tirée de 7 images : son début tombe à 3 images du plan de t0+60, il s'y colle.
+    h.state_mut().rythmo_action(GrabLine(0));
+    h.state_mut().rythmo_action(DragLine(7, false));
+    assert_eq!(h.state().doc.lines[0].start(), t0 + 60);
+    h.state_mut().rythmo_action(Drop);
+    assert_eq!(h.state().doc.lines[0].text, "Tu as entendu ?");
+    h.state_mut().run(Cmd::Undo, &ctx);
+    assert_eq!(h.state().doc.lines[0].start(), t0 + 50, "un seul Ctrl + Z");
+    // Fin de phrase (75) tirée à 77 : à 2 images du plan de t0+79, elle s'y colle ; avec Alt, non.
+    h.state_mut().rythmo_action(GrabSign(0, 1));
+    h.state_mut().rythmo_action(DragSign(t0 + 77, true));
+    assert_eq!(h.state().doc.lines[0].last_frame(), t0 + 77);
+    h.state_mut().rythmo_action(DragSign(t0 + 77, false));
+    assert_eq!(h.state().doc.lines[0].last_frame(), t0 + 79);
+    h.state_mut().rythmo_action(Drop);
+}
+
+#[test]
+fn ctrl_drag_moves_the_line_under_the_mouse() {
+    use eframe::egui::{PointerButton, Pos2};
+    let mut h = harness(None);
+    let t0 = dubbing(&mut h);
+    h.state_mut().rec.panel = false;
+    h.state_mut().settings.zoom = 2.0;
+    h.state_mut().track = 0;
+    h.state_mut().goto(t0 + 60);
+    h.step();
+    // Bande en bas de la fenêtre : piste 1 sous y ≈ 610, barre de synchro au quart de la largeur.
+    let sync = 1360.0 * 0.25;
+    let at = |f: i64| Pos2::new(sync + (f - 60) as f32 * 2.0, 610.0);
+    let pos = h.state().transport.pos;
+    let send = |h: &mut H, e: Event, m: Modifiers| {
+        h.input_mut().modifiers = m;
+        h.input_mut().events.push(e);
+        h.step();
+    };
+    let ctrl = Modifiers::COMMAND;
+    send(&mut h, Event::PointerMoved(at(65)), ctrl);
+    send(&mut h, Event::PointerButton { pos: at(65), button: PointerButton::Primary, pressed: true, modifiers: ctrl }, ctrl);
+    for k in 1..=10 {
+        send(&mut h, Event::PointerMoved(at(65 + k)), ctrl);
+    }
+    send(&mut h, Event::PointerButton { pos: at(75), button: PointerButton::Primary, pressed: false, modifiers: ctrl }, ctrl);
+    assert_eq!(h.state().doc.lines[0].start(), t0 + 60, "phrase avancée de 10 images");
+    assert_eq!(h.state().transport.pos, pos, "la bande n'a pas défilé");
+}
+
+#[test]
+fn undo_during_a_line_drag_ends_the_drag_first() {
+    use crate::rythmo::Action::*;
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    let t0 = dubbing(&mut h);
+    // La dernière phrase, tirée avec Ctrl tenu : Ctrl + Z est à une touche.
+    h.state_mut().rythmo_action(GrabLine(1));
+    h.state_mut().rythmo_action(DragLine(20, true));
+    assert_eq!(h.state().doc.lines[1].start(), t0 + 120);
+    h.state_mut().run(Cmd::Undo, &ctx);
+    assert_eq!(h.state().doc.lines[1].start(), t0 + 100, "le glisser est défait");
+    // La souris bouge encore : rien ne plante, rien ne bouge.
+    h.state_mut().rythmo_action(DragLine(40, true));
+    h.state_mut().rythmo_action(Drop);
+    assert_eq!(h.state().doc.lines[1].start(), t0 + 100);
+    h.state_mut().run(Cmd::Redo, &ctx);
+    assert_eq!(h.state().doc.lines[1].start(), t0 + 120, "l'historique reste dans l'ordre");
+}
+
+#[test]
+fn recent_files_are_not_checked_on_every_frame() {
+    let mut h = harness(None);
+    let p = dir().join("recent-essai.detx");
+    std::fs::write(&p, "x").unwrap();
+    h.state_mut().settings.recent = vec![p.clone(), PathBuf::from(r"\\serveur-absent\partage\film.detx")];
+    // Un chemin réseau n'est pas interrogé : un partage hors ligne bloquerait le menu.
+    assert_eq!(h.state().recent_present(), [true, true]);
+    std::fs::remove_file(&p).unwrap();
+    assert_eq!(h.state().recent_present(), [true, true], "gardé quelques secondes, pas relu à chaque image");
+}

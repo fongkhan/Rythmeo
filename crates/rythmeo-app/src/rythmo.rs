@@ -37,9 +37,16 @@ pub enum Action {
     Edit(usize),
     /// Début d'un déplacement de signe (phrase, signe).
     GrabSign(usize, usize),
-    DragSign(i64),
+    /// Image visée ; vrai si Alt est tenu (pas d'aimant).
+    DragSign(i64, bool),
+    /// Ctrl + glisser : début du déplacement d'une phrase entière.
+    GrabLine(usize),
+    /// Décalage depuis la prise, en images ; vrai si Alt est tenu.
+    DragLine(i64, bool),
     Drop,
     Step(i64),
+    /// Ctrl + molette : facteur de zoom.
+    Zoom(f32),
     /// Clic droit : place la tête sur l'image et la piste visées.
     Context(u8, i64),
 }
@@ -97,18 +104,27 @@ fn interact(ui: &Ui, g: &Geometry, v: &View, resp: &egui::Response) -> Vec<Actio
         }
         best.map(|b| (b.1, b.2))
     };
+    let (command, alt) = ui.input(|i| (i.modifiers.command, i.modifiers.alt));
     if resp.drag_started_by(egui::PointerButton::Primary) {
-        // Le signe visé est celui sous l'endroit où le bouton a été pressé.
+        // Le signe ou la phrase visés sont sous l'endroit où le bouton a été pressé.
         let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
-        let hit = if v.show_grid && v.caret.is_none() { sign(origin) } else { None };
-        ui.data_mut(|d| d.insert_temp(drag_id, hit.is_some()));
-        if let Some((i, j)) = hit {
+        let free = v.caret.is_none();
+        let line = (command && free).then(|| v.doc.line_at(g.track_at(origin.y), g.frame(origin.x).round() as i64)).flatten();
+        let hit = if line.is_none() && v.show_grid && free { sign(origin) } else { None };
+        let kind = if line.is_some() { 2u8 } else { hit.is_some() as u8 };
+        ui.data_mut(|d| d.insert_temp(drag_id, (kind, g.frame(origin.x))));
+        if let Some(i) = line {
+            out.push(Action::GrabLine(i));
+        } else if let Some((i, j)) = hit {
             out.push(Action::GrabSign(i, j));
         }
     }
     if resp.dragged_by(egui::PointerButton::Primary) {
-        if ui.data(|d| d.get_temp::<bool>(drag_id)).unwrap_or(false) {
-            out.push(Action::DragSign(g.frame(p.x).round() as i64));
+        let (kind, origin) = ui.data(|d| d.get_temp::<(u8, f64)>(drag_id)).unwrap_or_default();
+        if kind == 2 {
+            out.push(Action::DragLine((g.frame(p.x) - origin).round() as i64, alt));
+        } else if kind == 1 {
+            out.push(Action::DragSign(g.frame(p.x).round() as i64, alt));
         } else {
             let dx = resp.drag_delta().x;
             if dx != 0.0 {
@@ -135,15 +151,39 @@ fn interact(ui: &Ui, g: &Geometry, v: &View, resp: &egui::Response) -> Vec<Actio
         out.push(Action::Context(track, f.max(0)));
     }
     if resp.hovered() {
-        let y = ui.input(|i| i.events.iter().filter_map(|e| match e {
-            egui::Event::MouseWheel { delta, .. } => Some(delta.y + delta.x),
+        let fps = v.doc.rate.fps as i64;
+        let events: Vec<(f32, egui::Modifiers)> = ui.input(|i| i.events.iter().filter_map(|e| match e {
+            // Maj fait parfois tourner la molette à l'horizontale : les deux comptent.
+            egui::Event::MouseWheel { delta, modifiers, .. } => Some((delta.y + delta.x, *modifiers)),
             _ => None,
-        }).sum::<f32>());
-        if y != 0.0 {
-            out.push(Action::Step(if y > 0.0 { -1 } else { 1 }));
-        }
+        }).collect());
+        out.extend(wheel_frame(events.into_iter(), fps));
     }
     out
+}
+
+/// Molette sur une image : les petits pas d'un pavé tactile s'additionnent, une action au plus par geste.
+fn wheel_frame(events: impl Iterator<Item = (f32, egui::Modifiers)>, fps: i64) -> Vec<Action> {
+    let mut sums = [(0.0f32, egui::Modifiers::NONE); 3];
+    for (d, m) in events {
+        let k = if m.command { 1 } else if m.shift { 2 } else { 0 };
+        sums[k] = (sums[k].0 + d, m);
+    }
+    sums.into_iter().filter_map(|(d, m)| wheel(d, m, fps)).collect()
+}
+
+/// Molette : seule, une image ; avec Ctrl, zoom ; avec Maj, une seconde.
+fn wheel(delta: f32, m: egui::Modifiers, fps: i64) -> Option<Action> {
+    if delta == 0.0 {
+        return None;
+    }
+    let up = delta > 0.0;
+    Some(if m.command {
+        Action::Zoom(if up { 1.25 } else { 0.8 })
+    } else {
+        let n = if m.shift { fps } else { 1 };
+        Action::Step(if up { -n } else { n })
+    })
 }
 
 fn paint(ui: &Ui, g: &Geometry, v: &View) {
@@ -383,5 +423,34 @@ pub fn draw_sign(p: &egui::Painter, c: Pos2, s: f32, kind: SignKind, ink: Color3
         Neutral => {
             p.add(poly(vec![at(0.0, -0.8), at(0.9, 0.8), at(-0.9, 0.8)], ink));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::Modifiers;
+
+    #[test]
+    fn the_wheel_steps_zooms_and_jumps_seconds() {
+        assert!(matches!(wheel(1.0, Modifiers::NONE, 25), Some(Action::Step(-1))));
+        assert!(matches!(wheel(-1.0, Modifiers::NONE, 25), Some(Action::Step(1))));
+        assert!(matches!(wheel(1.0, Modifiers::COMMAND, 25), Some(Action::Zoom(k)) if k > 1.0));
+        assert!(matches!(wheel(-1.0, Modifiers::COMMAND, 25), Some(Action::Zoom(k)) if k < 1.0));
+        assert!(matches!(wheel(-1.0, Modifiers::SHIFT, 30), Some(Action::Step(30))));
+        assert!(matches!(wheel(1.0, Modifiers::SHIFT, 30), Some(Action::Step(-30))));
+        assert!(wheel(0.0, Modifiers::NONE, 25).is_none());
+    }
+
+    #[test]
+    fn a_trackpad_burst_is_one_action_per_frame() {
+        // Un pavé tactile envoie beaucoup de petits événements dans la même image.
+        let burst = [(0.2, Modifiers::NONE); 5];
+        let a = wheel_frame(burst.into_iter(), 25);
+        assert!(matches!(a.as_slice(), [Action::Step(-1)]), "{}", a.len());
+        let zoom = [(-0.3, Modifiers::COMMAND); 4];
+        assert!(matches!(wheel_frame(zoom.into_iter(), 25).as_slice(), [Action::Zoom(k)] if *k < 1.0));
+        let mixed = [(0.5, Modifiers::NONE), (-0.5, Modifiers::NONE)];
+        assert!(wheel_frame(mixed.into_iter(), 25).is_empty(), "aller-retour : rien");
     }
 }
