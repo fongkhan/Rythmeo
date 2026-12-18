@@ -197,10 +197,12 @@ impl App {
                 ui.set_min_width(290.0);
                 check(ui, o, self.rec.panel, "Enregistrement des voix", "", Cmd::VoicePanel);
                 item(ui, o, if self.rec.busy() { "Arrêter l'enregistrement" } else { "Enregistrer une prise" }, "Ctrl+Maj+R", Cmd::Record);
+                item(ui, o, "Phrase suivante sans voix", "Ctrl+Maj+N", Cmd::NextMute);
                 check(ui, o, self.settings.hear_takes, "Entendre les voix pendant la lecture", "", Cmd::HearTakes);
                 ui.separator();
                 item(ui, o, "Exporter les voix…", "", Cmd::ExportVoices);
                 item(ui, o, "Exporter une maquette vidéo…", "", Cmd::ExportMockup);
+                item(ui, o, "Plan de séance…", "", Cmd::SessionPlan);
                 item(ui, o, "Importer des prises…", "", Cmd::ImportTakes);
             });
             ui.menu_button("DDD", |ui| {

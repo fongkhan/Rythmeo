@@ -2,6 +2,8 @@
 
 use rythmeo_core::SignKind;
 use eframe::egui::{Event, Key, Modifiers};
+use std::collections::BTreeMap;
+use std::sync::RwLock;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cmd {
@@ -16,7 +18,7 @@ pub enum Cmd {
     ToggleText, ToggleGrid, ToggleWave, Fullscreen, Zoom(f32), Deinterlace, HighQuality, ControlScreen, Tablets, ActorScreen(Option<usize>), ActorOff, ActorAtStart, ActorImage, ActorRole(Option<String>), ActorZoom(f32),
     SwapAudio, Volume(f32), Mute, Shortcuts, About, FindNext, AudioTrack(usize), OptimizeVideo, ClearCache, Notes, Website, Updates, CheckUpdates,
     Reaction(char),
-    VoicePanel, Record, HearTakes, ExportVoices, ExportMockup, ImportTakes,
+    VoicePanel, Record, HearTakes, ExportVoices, ExportMockup, ImportTakes, NextMute, SessionPlan,
     DddAccount, DddSend, DddWorks, Hear(crate::ddd::Heard),
 }
 
@@ -50,6 +52,7 @@ pub fn shortcut(key: Key, m: Modifiers, edit: bool) -> Option<Cmd> {
         (Key::U, true, false, false) => Off,
         (Key::R, true, false, false) => Roles,
         (Key::R, true, true, false) => Record,
+        (Key::N, true, true, false) => NextMute,
         (Key::G, true, false, false) => Goto,
         (Key::M, true, false, false) => Mute,
         (Key::Backspace, false, false, true) => Undo,
@@ -113,6 +116,85 @@ pub fn shortcut(key: Key, m: Modifiers, edit: bool) -> Option<Cmd> {
     })
 }
 
+/// Raccourcis que l'on peut changer (F1), avec leur combinaison d'origine.
+pub const CUSTOM: &[(&str, &str)] = &[
+    ("Nouveau", "Ctrl+N"), ("Ouvrir", "Ctrl+O"), ("Enregistrer", "Ctrl+S"), ("Enregistrer sous", "Ctrl+Maj+S"), ("Enregistrer une copie", "Ctrl+Alt+S"),
+    ("Propriétés", "Ctrl+P"), ("Exporter script et croisillé", "Ctrl+E"), ("Exporter les sous-titres", "Ctrl+Maj+E"),
+    ("Annuler", "Ctrl+Z"), ("Rétablir", "Ctrl+Y"), ("Rechercher", "Ctrl+F"), ("Rechercher le suivant", "F3"), ("Remplacer", "Ctrl+H"),
+    ("Rôles", "Ctrl+R"), ("Voix off", "Ctrl+U"), ("Vérifier", "F4"), ("Décrocher tous les signes", "Ctrl+Maj+D"),
+    ("Lecture / Pause", "Up"), ("Lecture arrière", "Down"), ("Image précédente", "Alt+Left"), ("Image suivante", "Alt+Right"),
+    ("- 1 s", "PageUp"), ("+ 1 s", "PageDown"), ("Phrase précédente", "F9"), ("Phrase suivante", "F10"),
+    ("Phrase précédente du rôle", "Ctrl+F9"), ("Phrase suivante du rôle", "Ctrl+F10"), ("Boucle précédente", "F11"), ("Boucle suivante", "F12"),
+    ("Piste précédente", "Ctrl+Up"), ("Piste suivante", "Ctrl+Down"), ("Aller au timecode", "Ctrl+G"), ("Marquer la position", "Ctrl+D"),
+    ("Enregistrer une voix / Arrêter", "Ctrl+Maj+R"), ("Phrase suivante sans voix", "Ctrl+Maj+N"),
+    ("Texte", "Ctrl+Alt+F9"), ("Grille et signes", "Ctrl+Alt+F10"), ("Plein écran", "Alt+Enter"), ("Couper le son", "Ctrl+M"),
+    ("Basculer VI / VO", "F2"), ("Raccourcis clavier", "F1"),
+];
+
+/// Combinaison écrite comme dans `CUSTOM` et les réglages.
+pub fn combo(key: Key, m: Modifiers) -> String {
+    format!("{}{}{}{}", if m.command { "Ctrl+" } else { "" }, if m.alt { "Alt+" } else { "" }, if m.shift { "Maj+" } else { "" }, key.name())
+}
+
+pub fn parse(s: &str) -> Option<(Key, Modifiers)> {
+    let mut m = Modifiers::NONE;
+    let mut parts: Vec<&str> = s.split('+').collect();
+    let key = Key::from_name(parts.pop()?)?;
+    for p in parts {
+        match p {
+            "Ctrl" => m = m | Modifiers::COMMAND,
+            "Alt" => m = m | Modifiers::ALT,
+            "Maj" => m = m | Modifiers::SHIFT,
+            _ => return None,
+        }
+    }
+    Some((key, m))
+}
+
+/// Combinaison en vigueur pour un raccourci d'origine.
+pub fn current<'a>(keys: &'a BTreeMap<String, String>, default: &'a str) -> &'a str {
+    keys.get(default).map_or(default, String::as_str)
+}
+
+/// Touche reçue → touche d'origine à chercher dans `shortcut`, ou rien si sa combinaison a été déplacée.
+pub fn remap(keys: &BTreeMap<String, String>, key: Key, m: Modifiers) -> Option<(Key, Modifiers)> {
+    let c = combo(key, m);
+    match keys.iter().find(|(_, v)| **v == c) {
+        Some((d, _)) => parse(d),
+        None if keys.contains_key(&c) => None,
+        None => Some((key, m)),
+    }
+}
+
+/// Donne une nouvelle combinaison au raccourci d'origine `default`.
+pub fn set_key(keys: &mut BTreeMap<String, String>, default: &str, key: Key, m: Modifiers) -> Result<(), String> {
+    let new = combo(key, m);
+    let plain = matches!(key, Key::F1 | Key::F2 | Key::F3 | Key::F4 | Key::F5 | Key::F6 | Key::F7 | Key::F8 | Key::F9 | Key::F10 | Key::F11 | Key::F12
+        | Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight | Key::PageUp | Key::PageDown | Key::Home | Key::End | Key::Insert);
+    if !m.command && !m.alt && !plain {
+        return Err(format!("{} sert à taper ou à la détection : ajoutez Ctrl ou Alt.", key_label(&new)));
+    }
+    if new == current(keys, default) {
+        return Ok(());
+    }
+    if remap(keys, key, m).is_some_and(|(k, m)| shortcut(k, m, false).is_some() && combo(k, m) != default) {
+        return Err(format!("{} sert déjà à un autre raccourci.", key_label(&new)));
+    }
+    if new == default {
+        keys.remove(default);
+    } else {
+        keys.insert(default.to_string(), new);
+    }
+    Ok(())
+}
+
+static KEYS: RwLock<BTreeMap<String, String>> = RwLock::new(BTreeMap::new());
+
+/// Les combinaisons changées, pour les libellés des menus et de l'aide.
+pub fn use_keys(keys: &BTreeMap<String, String>) {
+    *KEYS.write().unwrap() = keys.clone();
+}
+
 /// Caractères tapés en mode Détection : signes (pavé numérique), réactions, navette, zoom.
 pub fn detection_char(c: char) -> Option<Cmd> {
     Some(match c {
@@ -146,7 +228,14 @@ pub fn is_keyboard(e: &Event) -> bool {
 
 /// Raccourci tel qu'il se lit sur le clavier de la machine.
 pub fn key_label(s: &str) -> String {
-    if cfg!(target_os = "macos") { mac_label(s) } else { s.to_string() }
+    let changed = KEYS.read().unwrap().get(&s.replace(' ', "")).cloned();
+    shown(changed.as_deref().unwrap_or(s))
+}
+
+/// Combinaison telle quelle, avec les noms du clavier de la machine.
+pub fn shown(s: &str) -> String {
+    let s = s.replace("Left", "←").replace("Right", "→").replace("Up", "↑").replace("Down", "↓");
+    if cfg!(target_os = "macos") { mac_label(&s) } else { s }
 }
 
 fn mac_label(s: &str) -> String {
@@ -165,7 +254,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
         ("Exporter script et croisillé", "Ctrl + E"), ("Exporter les sous-titres", "Ctrl + Maj + E"),
     ]),
     ("Navigation", &[
-        ("Lecture / Pause", "↑ ou Espace"), ("Lecture arrière / Pause", "↓"), ("Lire en boucle la phrase ou la boucle", "K"), ("Réécouter la phrase avec élan", "Maj + K"), ("Enregistrer une voix / Arrêter", "Ctrl + Maj + R"), ("Image précédente / suivante", "Alt + ← / →"),
+        ("Lecture / Pause", "↑ ou Espace"), ("Lecture arrière / Pause", "↓"), ("Lire en boucle la phrase ou la boucle", "K"), ("Réécouter la phrase avec élan", "Maj + K"), ("Enregistrer une voix / Arrêter", "Ctrl + Maj + R"), ("Phrase suivante sans voix", "Ctrl + Maj + N"), ("Image précédente / suivante", "Alt + ← / →"),
         ("Signe précédent / suivant", "← / →"), ("Phrase précédente / suivante", "F9 / F10"),
         ("… du rôle courant", "Ctrl + F9 / F10"), ("Boucle précédente / suivante", "F11 / F12"),
         ("Aller au timecode", "Ctrl + G"), ("Marquer la position", "Ctrl + D"),
@@ -201,6 +290,31 @@ mod tests {
         for r in rythmeo_core::reactions::REACTIONS {
             assert_eq!(detection_char(r.key), Some(Cmd::Reaction(r.key)), "{}", r.key);
         }
+    }
+
+    #[test]
+    fn custom_keys_move_a_shortcut() {
+        let (c, cs, ca) = (Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT, Modifiers::COMMAND | Modifiers::ALT);
+        for (label, d) in CUSTOM {
+            let (k, m) = parse(d).unwrap_or_else(|| panic!("{d}"));
+            assert_eq!(combo(k, m), *d);
+            assert!(shortcut(k, m, false).is_some(), "{label} : {d}");
+        }
+        let mut keys = BTreeMap::new();
+        set_key(&mut keys, "Ctrl+Maj+R", Key::R, ca).unwrap();
+        assert_eq!(remap(&keys, Key::R, ca), Some((Key::R, cs)));
+        assert_eq!(remap(&keys, Key::R, cs), None, "l'ancienne combinaison est libérée");
+        assert_eq!(remap(&keys, Key::S, c), Some((Key::S, c)));
+        assert!(set_key(&mut keys, "Ctrl+Maj+R", Key::S, c).is_err(), "déjà prise par Enregistrer");
+        assert!(set_key(&mut keys, "Ctrl+Maj+R", Key::R, Modifiers::NONE).is_err(), "une lettre seule sert à taper");
+        // La combinaison libérée peut servir à une autre commande.
+        set_key(&mut keys, "Ctrl+G", Key::R, cs).unwrap();
+        assert_eq!(remap(&keys, Key::R, cs), Some((Key::G, c)));
+        // Revenir à l'origine efface la ligne.
+        set_key(&mut keys, "Ctrl+G", Key::G, c).unwrap();
+        set_key(&mut keys, "Ctrl+Maj+R", Key::R, cs).unwrap();
+        assert!(keys.is_empty());
+        assert_eq!(current(&keys, "F4"), "F4");
     }
 
     #[test]

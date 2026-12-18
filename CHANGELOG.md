@@ -1,3 +1,10 @@
+Rythmeo 0.9.0
+
+- Séance d'enregistrement (pied du panneau Voix, « Avancement ») : pour chaque rôle, les phrases déjà enregistrées sur le total, et par boucle ce qui reste à faire.
+- Ctrl + Maj + N va à la phrase suivante du rôle qui n'a pas encore de voix gardée.
+- Plan de séance (menu Voix) : une page web qui liste, rôle par rôle et boucle par boucle, les phrases à enregistrer avec leur timecode.
+- Les raccourcis se changent dans la fenêtre F1 (« Changer un raccourci ») ; ↺ remet celui d'origine.
+
 Rythmeo 0.8.0
 
 - Page ↑ et Page ↓ avancent d'une seconde (avec Maj : dix secondes), à la cadence réelle du film.

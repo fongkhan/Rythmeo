@@ -68,6 +68,8 @@ pub struct Settings {
     pub ddd_auto_analyse: bool,
     /// Position et taille de l'écran de contrôle.
     pub control_rect: Option<[f32; 4]>,
+    /// Raccourcis changés : combinaison d'origine → nouvelle combinaison.
+    pub keys: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -116,6 +118,7 @@ impl Default for Settings {
             ddd_voices: Vec::new(),
             ddd_auto_analyse: false,
             control_rect: None,
+            keys: Default::default(),
         }
     }
 }

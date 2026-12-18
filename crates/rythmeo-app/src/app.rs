@@ -125,6 +125,7 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext, file: Option<PathBuf>) -> Self {
         let settings = Settings::load();
+        command::use_keys(&settings.keys);
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         #[cfg(target_os = "macos")]
         crate::mac::attach(&cc.egui_ctx);
@@ -635,6 +636,7 @@ impl App {
                     if self.edit_key(key, modifiers) {
                         continue;
                     }
+                    let Some((key, modifiers)) = command::remap(&self.settings.keys, key, modifiers) else { continue };
                     if let Some(c) = command::shortcut(key, modifiers, self.editing.is_some()) {
                         self.last_key = None;
                         // Maintenir une touche ne répète que les déplacements.
@@ -748,6 +750,8 @@ impl App {
             }
             ExportVoices => self.export_voices(),
             ExportMockup => self.export_mockup(),
+            NextMute => self.next_mute(),
+            SessionPlan => self.save_session_plan(),
             ImportTakes => self.import_takes(),
             DddAccount => self.open_ddd_account(),
             DddSend => self.open_ddd_send(),
@@ -1190,7 +1194,7 @@ impl App {
                 self.apply_volume();
                 self.say(if self.muted { "Son coupé" } else { "Son rétabli" });
             }
-            Shortcuts => self.open_dialog_window(Dialog::Shortcuts),
+            Shortcuts => self.open_dialog_window(Dialog::Shortcuts { capture: None, error: String::new() }),
             About => self.open_dialog_window(Dialog::About),
             Notes => self.open_dialog_window(Dialog::Notes),
             Website => {

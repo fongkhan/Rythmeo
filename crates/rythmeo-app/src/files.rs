@@ -450,7 +450,7 @@ impl App {
         self.export("STATISTIQUES", "Tableau", "csv", move |_| t);
     }
 
-    fn export(&mut self, suffix: &str, filter: &str, exts: &str, content: impl FnOnce(&Path) -> String) {
+    pub(crate) fn export(&mut self, suffix: &str, filter: &str, exts: &str, content: impl FnOnce(&Path) -> String) {
         let exts: Vec<&str> = exts.split(',').collect();
         let mut d = FileDialog::new().set_file_name(format!("{} - {suffix}.{}", self.stem(), exts[0]));
         for e in &exts {

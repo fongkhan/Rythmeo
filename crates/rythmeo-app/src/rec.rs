@@ -752,6 +752,87 @@ impl App {
         Some(own.any(|t| t.kept))
     }
 
+    /// Pour chaque rôle qui parle : phrases avec une voix retenue, phrases à enregistrer.
+    pub fn progress(&self) -> Vec<(String, usize, usize)> {
+        let mut ids: Vec<String> = self.doc.roles.iter().map(|r| r.id.clone()).collect();
+        ids.push(String::new());
+        ids.into_iter().filter_map(|id| {
+            let lines: Vec<usize> = (0..self.doc.lines.len()).filter(|&i| self.recordable(i, &id)).collect();
+            let done = lines.iter().filter(|&&i| self.line_voice(i) == Some(true)).count();
+            (!lines.is_empty()).then_some((id, done, lines.len()))
+        }).collect()
+    }
+
+    fn recordable(&self, i: usize, role: &str) -> bool {
+        let l = &self.doc.lines[i];
+        !l.is_open() && l.role.as_deref().unwrap_or_default() == role
+    }
+
+    /// Phrases d'un rôle encore sans voix retenue, dans l'ordre du film, groupées par boucle.
+    pub fn mute_lines(&self, role: &str) -> Vec<(Option<i32>, Vec<usize>)> {
+        let mut idx: Vec<usize> = (0..self.doc.lines.len()).filter(|&i| self.recordable(i, role) && self.line_voice(i) != Some(true)).collect();
+        idx.sort_by_key(|&i| self.doc.lines[i].start());
+        let mut out: Vec<(Option<i32>, Vec<usize>)> = Vec::new();
+        for i in idx {
+            let lp = self.doc.loops.iter().filter(|x| x.frame <= self.doc.lines[i].start()).max_by_key(|x| x.frame).map(|x| x.number);
+            match out.last_mut() {
+                Some((n, v)) if *n == lp => v.push(i),
+                _ => out.push((lp, vec![i])),
+            }
+        }
+        out
+    }
+
+    /// Rôle de la séance : celui de la prise visée, sinon le premier qui a encore des phrases à faire.
+    fn session_role(&self) -> Option<String> {
+        self.target().ok().map(|t| t.role)
+            .or_else(|| self.progress().into_iter().find(|p| p.1 < p.2).map(|p| p.0))
+    }
+
+    /// Va à la phrase suivante du rôle sans voix retenue ; après la dernière, repart du début.
+    pub fn next_mute(&mut self) {
+        let Some(role) = self.session_role() else { return self.say("Aucune phrase à enregistrer.") };
+        let frame = self.transport.frame();
+        let todo: Vec<usize> = self.mute_lines(&role).into_iter().flat_map(|g| g.1).collect();
+        match todo.iter().find(|&&i| self.doc.lines[i].start() > frame).or(todo.first()) {
+            Some(&i) => {
+                self.leave_edit();
+                self.goto_line(i);
+            }
+            None => self.say("Toutes les phrases de ce rôle ont une voix retenue."),
+        }
+    }
+
+    /// Page à imprimer : par rôle et par boucle, les phrases qui restent à enregistrer.
+    pub fn session_plan(&self) -> String {
+        use std::fmt::Write;
+        let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        let title = esc(&format!("Plan de séance - {}", self.stem()));
+        let mut o = format!("<!DOCTYPE html>\n<html lang=\"fr\"><head><meta charset=\"utf-8\"><title>{title}</title>\n<style>body{{font-family:sans-serif;margin:2em}}h2{{break-after:avoid;margin-top:1.5em}}td{{padding:2px 10px;vertical-align:top}}td:first-child{{font-family:monospace;white-space:nowrap}}</style></head><body>\n<h1>{title}</h1>\n");
+        for (role, done, total) in self.progress() {
+            if done == total {
+                continue;
+            }
+            let name = self.doc.role(&role).map_or("Sans rôle".to_string(), |r| r.name.clone());
+            let _ = writeln!(o, "<h2>{} - {} phrase(s) à enregistrer sur {total}</h2>", esc(&name), total - done);
+            for (lp, lines) in self.mute_lines(&role) {
+                let _ = writeln!(o, "<h3>{}</h3>\n<table>", lp.map_or("Avant la première boucle".into(), |n| format!("Boucle {n}")));
+                for i in lines {
+                    let l = &self.doc.lines[i];
+                    let _ = writeln!(o, "<tr><td>{}</td><td>{}</td></tr>", self.doc.rate.format(l.start()), esc(&l.clean_text()));
+                }
+                o.push_str("</table>\n");
+            }
+        }
+        o.push_str("</body></html>\n");
+        o
+    }
+
+    pub fn save_session_plan(&mut self) {
+        let plan = self.session_plan();
+        self.export("PLAN DE SEANCE", "Page web", "html", move |_| plan);
+    }
+
     pub fn voice_panel(&mut self, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -1030,6 +1111,27 @@ impl App {
         }
         let mute = self.rec.mute.map_or(0, |m| m.1);
         ui.weak(format!("{ready} prise(s), {} retenue(s), {mute} phrase(s) sans voix", self.rec.kept().len()));
+        egui::CollapsingHeader::new("Avancement").id_salt("rec_progress").show(ui, |ui| {
+            let role = self.session_role();
+            for (id, done, total) in self.progress() {
+                let name = self.doc.role(&id).map_or("Sans rôle".to_string(), |r| r.name.clone());
+                let text = format!("{name} : {done} / {total}");
+                if role.as_deref() == Some(id.as_str()) { ui.strong(text) } else { ui.label(text) };
+            }
+            if let Some(role) = &role {
+                for (lp, lines) in self.mute_lines(role) {
+                    ui.weak(format!("{} : {} à faire", lp.map_or("Avant la 1re boucle".into(), |n| format!("Boucle {n}")), lines.len()));
+                }
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Phrase suivante sans voix").on_hover_text(crate::command::key_label("Ctrl+Maj+N")).clicked() {
+                    cmds.push(Cmd::NextMute);
+                }
+                if ui.button("Plan de séance…").clicked() {
+                    cmds.push(Cmd::SessionPlan);
+                }
+            });
+        });
         if let Some(e) = &self.rec.mirror_error {
             ui.colored_label(ui.visuals().warn_fg_color, "Fichier .prises du projet pas à jour").on_hover_text(e);
         }

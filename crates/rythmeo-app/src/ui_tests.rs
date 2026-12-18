@@ -1986,6 +1986,76 @@ fn script_filter_keeps_matching_lines() {
 }
 
 #[test]
+fn session_progress_next_mute_and_plan() {
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    h.state_mut().goto(90000);
+    h.state_mut().doc.header.timestamp = 90000;
+    let t0 = dubbing(&mut h);
+    let zoe = h.state().doc.lines[0].role.clone().unwrap();
+    let malo = h.state().doc.lines[1].role.clone().unwrap();
+    // Une troisième phrase de Zoé, plus loin.
+    h.state_mut().doc.lines.push(rythmeo_core::Line {
+        role: Some(zoe.clone()), text: "Écoute encore.".into(),
+        signs: vec![
+            rythmeo_core::Sign { frame: t0 + 150, kind: SignKind::InOpen, anchor: None },
+            rythmeo_core::Sign { frame: t0 + 175, kind: SignKind::OutOpen, anchor: None },
+        ],
+        ..Default::default()
+    });
+    h.state_mut().track = 0;
+    h.state_mut().goto(t0 + 60);
+    record(&mut h, 2.0, 99.0);
+    assert_eq!(h.state().progress(), vec![(malo.clone(), 0, 1), (zoe.clone(), 1, 2)], "dans l'ordre des rôles");
+    let lp = h.state().doc.loops[0].number;
+    assert_eq!(h.state().mute_lines(&zoe), vec![(Some(lp), vec![2])]);
+    // Depuis la phrase enregistrée : la suivante sans voix du même rôle.
+    h.state_mut().goto(t0 + 60);
+    h.state_mut().run(Cmd::NextMute, &ctx);
+    assert_eq!(h.state().transport.frame(), t0 + 150);
+    // Plus rien après : on repart du début, et on reste sur la seule qui manque.
+    h.state_mut().run(Cmd::NextMute, &ctx);
+    assert_eq!(h.state().transport.frame(), t0 + 150);
+    assert_eq!(shortcut_of(Key::N, Modifiers::COMMAND | Modifiers::SHIFT), Some(Cmd::NextMute));
+    let plan = h.state().session_plan();
+    assert!(plan.contains("Écoute encore.") && plan.contains("Rien du tout.") && !plan.contains("Tu as entendu"), "{plan}");
+    assert!(plan.contains("Zoé") && plan.contains("1 phrase(s) à enregistrer sur 2"), "{plan}");
+}
+
+fn shortcut_of(k: Key, m: Modifiers) -> Option<Cmd> {
+    crate::command::shortcut(k, m, false)
+}
+
+#[test]
+fn a_shortcut_is_changed_in_the_help_window() {
+    use crate::command::CUSTOM;
+    use crate::dialogs::Dialog;
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    let (c, ca) = (Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::ALT);
+    h.state_mut().run(Cmd::Shortcuts, &ctx);
+    h.step();
+    let i = CUSTOM.iter().position(|x| x.1 == "Ctrl+G").unwrap();
+    if let Some(Dialog::Shortcuts { capture, .. }) = &mut h.state_mut().dialog {
+        *capture = Some(i);
+    }
+    h.press_key_modifiers(ca, Key::G);
+    h.step();
+    assert_eq!(h.state().settings.keys.get("Ctrl+G").map(String::as_str), Some("Ctrl+Alt+G"));
+    assert_eq!(crate::command::key_label("Ctrl + G"), crate::command::shown("Ctrl+Alt+G"), "l'aide suit");
+    shot(&mut h, "raccourcis");
+    h.state_mut().dialog = None;
+    key(&mut h, Key::G, c);
+    assert!(h.state().dialog.is_none(), "l'ancienne combinaison ne fait plus rien");
+    key(&mut h, Key::G, ca);
+    assert!(matches!(h.state().dialog, Some(Dialog::Goto(_))));
+    // Les réglages sont partagés par les essais : on remet l'origine.
+    h.state_mut().settings.keys.clear();
+    h.state().settings.save();
+    crate::command::use_keys(&Default::default());
+}
+
+#[test]
 fn a_whole_line_is_dragged_and_snaps() {
     use crate::rythmo::Action::*;
     let mut h = harness(None);

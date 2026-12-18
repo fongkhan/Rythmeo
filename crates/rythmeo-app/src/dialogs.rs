@@ -1,7 +1,7 @@
 //! Boîtes de dialogue.
 
 use crate::app::App;
-use crate::command::HELP;
+use crate::command::{CUSTOM, HELP};
 use crate::{files, updates};
 use crate::settings::Settings;
 use base64::Engine;
@@ -11,7 +11,7 @@ use rythmeo_core::stats::{self, RoleStats};
 use rythmeo_core::{verify::Problem, Bookmark, Document, Gender, Header, Role, PALETTE};
 use rythmeo_media::{probe, shots, source};
 use std::path::PathBuf;
-use eframe::egui::{self, Color32, Key, Rect, Sense, Ui, Vec2};
+use eframe::egui::{self, Color32, Event, Key, Rect, Sense, Ui, Vec2};
 
 /// Suite à donner au choix d'un rôle.
 #[derive(Clone, Copy)]
@@ -43,7 +43,8 @@ pub enum Dialog {
     Stats(Vec<RoleStats>),
     /// Copie de travail en cours pour une vidéo difficile.
     Preparing { path: PathBuf, adopt: bool, why: &'static str, done: f64, total: f64 },
-    Shortcuts,
+    /// `capture` : raccourci (ligne de `CUSTOM`) qui attend sa nouvelle combinaison.
+    Shortcuts { capture: Option<usize>, error: String },
     Notes,
     About,
     /// Première question sur la recherche de mises à jour.
@@ -120,7 +121,7 @@ impl Dialog {
             Dialog::Verify(_) => "Vérification",
             Dialog::Stats(_) => "Statistiques par rôle",
             Dialog::Preparing { .. } => "Préparation de la vidéo",
-            Dialog::Shortcuts => "Raccourcis clavier",
+            Dialog::Shortcuts { .. } => "Raccourcis clavier",
             Dialog::Notes => "Notes de version",
             Dialog::About => "À propos de Rythmeo",
             Dialog::Tablets { .. } => "Tablettes",
@@ -470,7 +471,7 @@ impl App {
                 self.settings.save();
                 None
             }
-            Dialog::Bookmarks | Dialog::Verify(_) | Dialog::Stats(_) | Dialog::Shortcuts | Dialog::Notes | Dialog::About | Dialog::Tablets { .. } | Dialog::AskUpdates | Dialog::Update { .. } => None,
+            Dialog::Bookmarks | Dialog::Verify(_) | Dialog::Stats(_) | Dialog::Shortcuts { .. } | Dialog::Notes | Dialog::About | Dialog::Tablets { .. } | Dialog::AskUpdates | Dialog::Update { .. } => None,
             Dialog::DddAccount(_) | Dialog::DddSend | Dialog::DddWorks | Dialog::DddConsent { .. } | Dialog::DddActor { .. } => None,
             Dialog::Proposals(list) => {
                 self.add_proposals(list);
@@ -1085,9 +1086,49 @@ impl App {
                 }
                 if ui.button("Annuler").clicked() { Answer::Cancel } else { Answer::None }
             }
-            Dialog::Shortcuts => {
+            Dialog::Shortcuts { capture, error } => {
+                if let Some(i) = *capture {
+                    let pressed = ui.input(|inp| inp.events.iter().find_map(|e| match e {
+                        Event::Key { key, pressed: true, repeat: false, modifiers, .. } if !matches!(key, Key::Escape) => Some((*key, *modifiers)),
+                        _ => None,
+                    }));
+                    if let Some((key, m)) = pressed {
+                        *capture = None;
+                        *error = match crate::command::set_key(&mut self.settings.keys, CUSTOM[i].1, key, m) {
+                            Ok(()) => {
+                                self.settings.save();
+                                crate::command::use_keys(&self.settings.keys);
+                                String::new()
+                            }
+                            Err(e) => e,
+                        };
+                    }
+                }
                 let h = (ui.ctx().screen_rect().height() - 120.0).max(200.0);
                 egui::ScrollArea::vertical().max_height(h).show(ui, |ui| {
+                    egui::CollapsingHeader::new("Changer un raccourci").id_salt("custom_keys").show(ui, |ui| {
+                        if !error.is_empty() {
+                            ui.colored_label(ui.visuals().warn_fg_color, error.as_str());
+                        }
+                        egui::Grid::new("custom_keys_grid").num_columns(3).striped(true).show(ui, |ui| {
+                            for (i, (label, default)) in CUSTOM.iter().enumerate() {
+                                ui.label(*label);
+                                let now = crate::command::current(&self.settings.keys, default).to_string();
+                                let text = if *capture == Some(i) { "Appuyez sur la combinaison…".to_string() } else { crate::command::shown(&now) };
+                                if ui.button(egui::RichText::new(text).monospace()).on_hover_text("Cliquer, puis appuyer sur la nouvelle combinaison").clicked() {
+                                    *capture = Some(i);
+                                    error.clear();
+                                }
+                                if now != *default && ui.small_button("↺").on_hover_text(format!("Revenir à {}", crate::command::shown(default))).clicked() {
+                                    self.settings.keys.remove(*default);
+                                    self.settings.save();
+                                    crate::command::use_keys(&self.settings.keys);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    });
+                    ui.add_space(8.0);
                     ui.horizontal_top(|ui| {
                         for half in 0..2 {
                             ui.vertical(|ui| {

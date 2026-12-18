@@ -74,11 +74,10 @@ DDD garde un envoi prêt 6 h, un résultat 72 h, une vidéo tant qu'elle reste d
 
 ## Nouveautés de cette version
 
-- Une phrase entière se déplace d'un Ctrl + glisser, et s'aimante aux changements de plan
-- Molette et Page ↑/↓ pour avancer d'une image ou d'une seconde, Ctrl + molette pour zoomer
-- Maj + K réécoute la phrase avec son élan
-- Filtre du script par rôle, phrases sans texte ou sans voix gardée
-- Choix d'un rôle au clavier (1 à 9) et fichiers récents plus lisibles
+- Avancement de la séance d'enregistrement par rôle et par boucle
+- Ctrl + Maj + N : phrase suivante encore sans voix
+- Plan de séance en page web, rôle par rôle et boucle par boucle
+- Raccourcis clavier modifiables dans la fenêtre d'aide (F1)
 
 ## Légendes des captures
 
