@@ -352,9 +352,9 @@ mod tests {
         for (label, d) in CUSTOM.iter() {
             assert!(combos.iter().any(|c| c == d), "{label} ({d}) ne suit pas dans l'aide");
         }
-        assert_eq!(label_with(&keys, "F9 / F10"), "F9 / Ctrl+Alt+P");
-        assert_eq!(label_with(&keys, "PageUp / PageDown"), "Ctrl+Alt+J / Page↓");
-        assert_eq!(label_with(&keys, "Ctrl + + / -"), "Ctrl + + / -");
+        assert_eq!(label_with(&keys, "F9 / F10"), shown("F9 / Ctrl+Alt+P"));
+        assert_eq!(label_with(&keys, "PageUp / PageDown"), shown("Ctrl+Alt+J / Page↓"));
+        assert_eq!(label_with(&keys, "Ctrl + + / -"), shown("Ctrl + + / -"));
     }
 
     #[test]
