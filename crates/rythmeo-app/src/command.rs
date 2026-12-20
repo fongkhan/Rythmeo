@@ -12,7 +12,7 @@ pub enum Cmd {
     Undo, Redo, Cut, Copy, Paste, SelectAll, Find, Replace,
     TrackStep(i8), Track(u8), Sign(SignKind), Loop, Shot, MoveSign(i64), Delete, DeleteSign, Attach(i64), Detach, DetachAll,
     ChangeKind(SignKind), ToggleEdit, Cancel, DeleteLine, MoveTrack(u8), Off, SetRole(Option<String>), Roles,
-    DetectShots, Verify, Stats, Shift, Prefs,
+    DetectShots, DetectLines, Verify, Stats, Shift, Prefs,
     PlayPause, PlayLoop, ReplayLine, Play(f64), Stop, Step(i64), Seconds(i64), Sign1(i8), Line(i8), RoleLine(i8), LoopStep(i8),
     Timestamp, Goto, Mark, DeleteMark, GotoFrame(i64),
     ToggleText, ToggleGrid, ToggleWave, Fullscreen, Zoom(f32), Deinterlace, HighQuality, ControlScreen, Tablets, ActorScreen(Option<usize>), ActorOff, ActorAtStart, ActorImage, ActorRole(Option<String>), ActorZoom(f32),
@@ -228,13 +228,18 @@ pub fn is_keyboard(e: &Event) -> bool {
 
 /// Raccourci tel qu'il se lit sur le clavier de la machine.
 pub fn key_label(s: &str) -> String {
-    let changed = KEYS.read().unwrap().get(&s.replace(' ', "")).cloned();
-    shown(changed.as_deref().unwrap_or(s))
+    label_with(&KEYS.read().unwrap(), s)
+}
+
+fn label_with(keys: &BTreeMap<String, String>, s: &str) -> String {
+    let word = |k: &str| keys.get(&k.replace(' ', "")).map_or(k.to_string(), String::clone);
+    let part = |p: &str| p.split(" ou ").map(word).collect::<Vec<_>>().join(" ou ");
+    shown(&s.split(" / ").map(part).collect::<Vec<_>>().join(" / "))
 }
 
 /// Combinaison telle quelle, avec les noms du clavier de la machine.
 pub fn shown(s: &str) -> String {
-    let s = s.replace("Left", "←").replace("Right", "→").replace("Up", "↑").replace("Down", "↓");
+    let s = s.replace("Left", "←").replace("Right", "→").replace("Up", "↑").replace("Down", "↓").replace("Enter", "Entrée");
     if cfg!(target_os = "macos") { mac_label(&s) } else { s }
 }
 
@@ -254,14 +259,14 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
         ("Exporter script et croisillé", "Ctrl + E"), ("Exporter les sous-titres", "Ctrl + Maj + E"),
     ]),
     ("Navigation", &[
-        ("Lecture / Pause", "↑ ou Espace"), ("Lecture arrière / Pause", "↓"), ("Lire en boucle la phrase ou la boucle", "K"), ("Réécouter la phrase avec élan", "Maj + K"), ("Enregistrer une voix / Arrêter", "Ctrl + Maj + R"), ("Phrase suivante sans voix", "Ctrl + Maj + N"), ("Image précédente / suivante", "Alt + ← / →"),
+        ("Lecture / Pause", "Up ou Espace"), ("Lecture arrière / Pause", "Down"), ("Lire en boucle la phrase ou la boucle", "K"), ("Réécouter la phrase avec élan", "Maj + K"), ("Enregistrer une voix / Arrêter", "Ctrl + Maj + R"), ("Phrase suivante sans voix", "Ctrl + Maj + N"), ("Image précédente / suivante", "Alt + Left / Alt + Right"),
         ("Signe précédent / suivant", "← / →"), ("Phrase précédente / suivante", "F9 / F10"),
-        ("… du rôle courant", "Ctrl + F9 / F10"), ("Boucle précédente / suivante", "F11 / F12"),
+        ("… du rôle courant", "Ctrl + F9 / Ctrl + F10"), ("Boucle précédente / suivante", "F11 / F12"),
         ("Aller au timecode", "Ctrl + G"), ("Marquer la position", "Ctrl + D"),
         ("Arrière × ¾, × ¼ ; avant × ¼, × ¾ (maintenir)", "V  B  N  ,"),
-        ("± 1 s / ± 10 s", "Page ↑↓ / Maj + Page ↑↓"),
+        ("- 1 s / + 1 s", "PageUp / PageDown"), ("- 10 s / + 10 s", "Maj + PageUp / Maj + PageDown"),
     ]),
-    ("Piste", &[("Piste précédente / suivante", "Ctrl + ↑ / ↓"), ("Piste 1 à 4", "F5 à F8"), ("Déplacer la phrase", "Ctrl + F5 à F8")]),
+    ("Piste", &[("Piste précédente / suivante", "Ctrl + Up / Ctrl + Down"), ("Piste 1 à 4", "F5 à F8"), ("Déplacer la phrase", "Ctrl + F5 à F8")]),
     ("Signes (pavé numérique)", &[
         ("Début de phrase ouverte / fermée", "2 / Ctrl + 2"), ("Fin de phrase ouverte / fermée", "3 / Ctrl + 3"),
         ("Labiale m, b, p", "4"), ("Demi-labiale f, v, r", "5"), ("Neutre / voyelle I", "6 / Ctrl + 6"),
@@ -276,8 +281,8 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
         ("Annuler / Rétablir", "Ctrl + Z / Ctrl + Y"),
     ]),
     ("Affichage et son", &[
-        ("Texte", "Ctrl + Alt + F9"), ("Grille et signes", "Ctrl + Alt + F10"), ("Plein écran", "Alt + Entrée"),
-        ("Zoom", "+ / -  ou  Ctrl + molette"), ("± 1 image / ± 1 s sur la bande", "Molette / Maj + molette"), ("Volume", "Ctrl + + / -"), ("Couper le son", "Ctrl + M"), ("Basculer VI / VO", "F2"),
+        ("Texte", "Ctrl + Alt + F9"), ("Grille et signes", "Ctrl + Alt + F10"), ("Plein écran", "Alt + Enter"),
+        ("Zoom", "+ / -  ou  Ctrl + molette"), ("± 1 image / ± 1 s sur la bande", "Molette / Maj + molette"), ("Volume", "Ctrl + + / -"), ("Couper le son", "Ctrl + M"), ("Basculer VI / VO", "F2"), ("Raccourcis clavier", "F1"),
     ]),
 ];
 
@@ -338,6 +343,18 @@ mod tests {
     fn shift_k_replays_the_line() {
         assert_eq!(detection_char('K'), Some(Cmd::ReplayLine));
         assert_eq!(detection_char('k'), Some(Cmd::PlayLoop));
+    }
+
+    #[test]
+    fn two_key_rows_follow_changed_keys() {
+        let keys = BTreeMap::from([("F10".to_string(), "Ctrl+Alt+P".to_string()), ("PageUp".to_string(), "Ctrl+Alt+J".to_string())]);
+        let combos: Vec<String> = HELP.iter().flat_map(|h| h.1).flat_map(|r| r.1.split(" / ").flat_map(|p| p.split(" ou "))).map(|p| p.replace(' ', "")).collect();
+        for (label, d) in CUSTOM.iter() {
+            assert!(combos.iter().any(|c| c == d), "{label} ({d}) ne suit pas dans l'aide");
+        }
+        assert_eq!(label_with(&keys, "F9 / F10"), "F9 / Ctrl+Alt+P");
+        assert_eq!(label_with(&keys, "PageUp / PageDown"), "Ctrl+Alt+J / Page↓");
+        assert_eq!(label_with(&keys, "Ctrl + + / -"), "Ctrl + + / -");
     }
 
     #[test]

@@ -12,8 +12,7 @@ Classées par intérêt pour le travail de doublage, avec une idée de l'effort 
 
 | Piste | Intérêt | Effort |
 |---|---|---|
-| Raccourcis clavier modifiables | Habitudes d'autres logiciels, claviers sans pavé numérique | M |
-| Découpage automatique des silences | Proposer des débuts et fins de phrase à partir de la forme d'onde | M |
+| Détecteur de parole | Proposer les phrases même sous la musique ; aujourd'hui seul le volume compte | M |
 | Transcription, séparation des voix | Par un serveur, facultatif : trop lourd pour Rythmeo | à définir |
 | Pré-placement des labiales depuis le texte | Proposer les m, b, p et f, v à confirmer | L |
 

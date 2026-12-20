@@ -8,6 +8,7 @@ use crate::transport::Transport;
 use crate::{files, rythmo, updates};
 use rythmeo_core::{edit::History, search::Query, Document, Line, SignKind, TRACKS};
 use rythmeo_media::{audio::AudioOut, shots, source, video::VideoPlayer, wave::Wave};
+use rythmeo_ddd::works::Passage;
 use eframe::egui::{self, Event, Key, ViewportCommand};
 use std::collections::HashSet;
 use crate::monitors::{self, Monitor};
@@ -82,6 +83,8 @@ pub struct App {
     /// Média en cours d'examen : chemin, adoption, résultat attendu.
     pub opening_media: Option<(PathBuf, bool, std::sync::mpsc::Receiver<source::Media>)>,
     pub wave: Option<Wave>,
+    /// Des phrases seront proposées quand `wave` sera complète.
+    pub finding: bool,
     /// Passage lu en boucle (images).
     pub repeat: Option<(i64, i64)>,
     /// Image où une réécoute s'arrête.
@@ -103,6 +106,8 @@ pub struct App {
     pub(crate) keys: Vec<Event>,
     key_repeat: bool,
     last_key: Option<Key>,
+    /// Maj était tenue à la dernière touche.
+    shifted: bool,
     /// Touches enfoncées : egui ne calcule la répétition qu'après notre interception.
     down: HashSet<Key>,
     hold: Option<Hold>,
@@ -165,6 +170,7 @@ impl App {
             audio_track: 0,
             opening_media: None,
             wave: None,
+            finding: false,
             repeat: None,
             play_until: None,
             script_filter: Default::default(),
@@ -179,6 +185,7 @@ impl App {
             keys: Vec::new(),
             key_repeat: false,
             last_key: None,
+            shifted: false,
             down: HashSet::new(),
             hold: None,
             last_role: None,
@@ -233,6 +240,7 @@ impl App {
         match f(&mut self.doc) {
             Ok(v) => {
                 if self.doc != before {
+                    self.follow_lines(&before);
                     self.history.push(before);
                     self.dirty = true;
                 }
@@ -327,7 +335,7 @@ impl App {
 
     /// Calcule la forme d'onde du son écouté, une fois par piste.
     fn update_wave(&mut self) {
-        if !self.settings.waveform {
+        if !self.settings.waveform && !self.finding {
             self.wave = None;
             return;
         }
@@ -338,6 +346,28 @@ impl App {
         if self.wave.as_ref().is_none_or(|w| w.path != path || w.track != track) {
             self.wave = Wave::start(&path, track).ok();
         }
+    }
+
+    /// Ouvre les phrases proposées dès que tout le son est analysé.
+    fn find_lines(&mut self) {
+        if !self.finding || self.dialog.is_some() || self.drag.is_some() || self.drag_line.is_some() || self.rec.busy() {
+            return;
+        }
+        let Some((w, (_, _, offset))) = self.wave.as_ref().zip(self.audio_source()) else {
+            self.finding = false;
+            return self.say("Le son n'a pas pu être lu.");
+        };
+        if !w.done() {
+            return self.say("Recherche des phrases dans le son…");
+        }
+        let taken: Vec<_> = self.doc.lines.iter().map(|l| (self.film_time(l.start() as f64) + offset, self.film_time(l.last_frame() as f64) + offset)).collect();
+        let found: Vec<_> = w.speech(&taken).into_iter().filter(|p| p.1 > offset)
+            .map(|(a, b)| (true, Passage { from: (a - offset).max(0.0), to: b - offset, text: String::new(), reaction: false })).collect();
+        self.finding = false;
+        if found.is_empty() {
+            return self.say("Aucune nouvelle phrase trouvée dans ce son.");
+        }
+        self.open_dialog_window(Dialog::Proposals(found));
     }
 
     fn wave_growing(&self) -> bool {
@@ -633,6 +663,7 @@ impl App {
                 Event::Key { key, pressed: true, repeat, modifiers, .. } => {
                     self.key_repeat = repeat;
                     self.last_key = Some(key);
+                    self.shifted = modifiers.shift;
                     if self.edit_key(key, modifiers) {
                         continue;
                     }
@@ -662,6 +693,11 @@ impl App {
                         }
                     } else if !self.key_repeat {
                         for c in t.chars() {
+                            // Avec Verr. Maj, K reste K.
+                            let c = match c {
+                                'k' | 'K' => if self.shifted { 'K' } else { 'k' },
+                                c => c,
+                            };
                             if let Some(cmd) = command::detection_char(c) {
                                 let shuttle = matches!(cmd, Cmd::Play(_));
                                 self.run(cmd, ctx);
@@ -786,8 +822,10 @@ impl App {
 
             Undo | Redo => {
                 self.leave_edit();
+                let before = self.doc.clone();
                 let ok = if cmd == Undo { self.history.undo(&mut self.doc) } else { self.history.redo(&mut self.doc) };
                 if ok {
+                    self.follow_lines(&before);
                     self.dirty = true;
                     self.refresh_audio();
                 }
@@ -1011,6 +1049,12 @@ impl App {
                     self.open_dialog_window(Dialog::shots());
                 } else {
                     self.say("Ouvrez d'abord une vidéo.");
+                }
+            }
+            DetectLines => {
+                self.finding = self.audio_source().is_some();
+                if !self.finding {
+                    self.say("Ouvrez d'abord une vidéo ou un son.");
                 }
             }
             Stats => {
@@ -1345,6 +1389,15 @@ impl App {
                 self.stop();
                 self.drag = Some((i, j, self.doc.clone()));
             }
+            GrabEnd(i, f) => {
+                self.leave_edit();
+                self.stop();
+                let before = self.doc.clone();
+                match self.doc.add_sign(before.lines[i].track, f, SignKind::OutOpen) {
+                    Ok(i) => self.drag = Some((i, self.doc.lines[i].signs.len() - 1, before)),
+                    Err(e) => self.say(e),
+                }
+            }
             DragSign(f, free) => {
                 let f = if free { f } else { self.doc.snap(f, self.snap_tolerance()) };
                 if let Some((i, j, _)) = self.drag {
@@ -1367,7 +1420,8 @@ impl App {
                         // Début ou fin, celui qui est le plus près d'un plan ; à égalité, le début.
                         let tol = self.snap_tolerance();
                         let (a, b) = (self.doc.snap(to, tol), self.doc.snap(to + len, tol) - len);
-                        to = [a, b].into_iter().filter(|x| *x != to).min_by_key(|x| (x - to).abs()).unwrap_or(to);
+                        let placed = self.doc.shots.iter().any(|s| *s == to || *s == to + len);
+                        to = [a, b].into_iter().filter(|x| !placed && *x != to).min_by_key(|x| (x - to).abs()).unwrap_or(to);
                     }
                     // Bloquée contre une voisine : elle y reste, sans message à chaque image.
                     if let Ok((ni, _)) = self.doc.move_line(i, to) {
@@ -1380,12 +1434,14 @@ impl App {
                 self.transport.seek(self.transport.pos.round());
                 if let Some((_, _, before)) = self.drag_line.take() {
                     if before != self.doc {
+                        self.follow_lines(&before);
                         self.history.push(before);
                         self.dirty = true;
                     }
                 }
                 if let Some((_, _, before)) = self.drag.take() {
                     if before != self.doc {
+                        self.follow_lines(&before);
                         self.history.push(before);
                         self.dirty = true;
                     }
@@ -1471,6 +1527,7 @@ impl eframe::App for App {
         self.poll_media();
         self.ddd_tick(ctx);
         self.update_wave();
+        self.find_lines();
         self.tick();
         self.rec_tick();
         if let Some(i) = self.held_line() {

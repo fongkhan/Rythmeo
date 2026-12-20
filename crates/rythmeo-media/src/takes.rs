@@ -2,6 +2,7 @@
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -71,9 +72,18 @@ pub struct Take {
     pub state: State,
 }
 
+/// Vrai pour un même passage : au moins la moitié du plus court. Deux voisines qui se mordent un peu restent deux passages.
+fn same_place(a: (f64, f64), b: (f64, f64)) -> bool {
+    a.0 < b.1 && b.0 < a.1 && 2.0 * (a.1.min(b.1) - a.0.max(b.0)) >= (a.1 - a.0).min(b.1 - b.0)
+}
+
 impl Take {
     pub fn overlaps(&self, from: f64, to: f64) -> bool {
-        self.from < to && from < self.to
+        same_place((self.from, self.to), (from, to))
+    }
+    /// Vrai si une phrase à cet endroit est l'une de celles de la prise.
+    pub fn covers(&self, from: f64, to: f64) -> bool {
+        if self.parts.is_empty() { self.overlaps(from, to) } else { self.parts.iter().any(|p| same_place(*p, (from, to))) }
     }
     pub fn duration(&self) -> f64 {
         self.frames as f64 / self.rate.max(1) as f64
@@ -374,6 +384,8 @@ pub struct Store {
     side: Option<PathBuf>,
     places: Places,
     worker: Option<Worker>,
+    /// Prises qui ont suivi leur phrase, en secondes : écrit seulement quand le document l'est.
+    moved: HashMap<String, f64>,
     /// À dire à l'utilisateur après l'ouverture : réparations, prises retrouvées.
     pub notes: Vec<String>,
 }
@@ -447,7 +459,7 @@ impl Store {
         }
         drop(twin);
         set_meta(&db, "film", &film)?;
-        let mut s = Store { db, film, base, side, places: places.clone(), worker: None, notes };
+        let mut s = Store { db, film, base, side, places: places.clone(), worker: None, moved: HashMap::new(), notes };
         s.describe(doc, video)?;
         s.recover()?;
         s.take_back()?;
@@ -577,7 +589,43 @@ impl Store {
     }
 
     pub fn takes(&self) -> Vec<Take> {
-        list(&self.db).unwrap_or_default()
+        let mut v = list(&self.db).unwrap_or_default();
+        if !self.moved.is_empty() {
+            for t in &mut v {
+                if let Some(d) = self.moved.get(&t.id) {
+                    for x in [&mut t.start, &mut t.from, &mut t.to].into_iter().chain(t.parts.iter_mut().flat_map(|p| [&mut p.0, &mut p.1])) {
+                        *x += d;
+                    }
+                }
+            }
+            v.sort_by(|a, b| a.from.total_cmp(&b.from).then(a.number.cmp(&b.number)).then(a.created.cmp(&b.created)));
+        }
+        v
+    }
+
+    /// Déplace des prises dans le film, en attendant `settle`.
+    pub fn shift(&mut self, ids: &[String], seconds: f64) {
+        for id in ids {
+            *self.moved.entry(id.clone()).or_default() += seconds;
+        }
+        self.moved.retain(|_, d| d.abs() > 1e-6);
+    }
+
+    /// Le document vient d'être enregistré : les déplacements le sont aussi.
+    pub fn settle(&mut self) -> Result<(), String> {
+        if self.moved.is_empty() {
+            return Ok(());
+        }
+        let moved: Vec<Take> = self.takes().into_iter().filter(|t| self.moved.contains_key(&t.id)).collect();
+        let tx = self.db.transaction().map_err(say)?;
+        for t in moved {
+            tx.execute("update take set start = ?2, t_from = ?3, t_to = ?4, parts = ?5, touched = ?6 where id = ?1",
+                params![t.id, t.start, t.from, t.to, parts_text(&t.parts), now()]).map_err(say)?;
+        }
+        tx.commit().map_err(say)?;
+        self.moved.clear();
+        self.changed();
+        Ok(())
     }
 
     /// Numéro de la prochaine prise de ce rôle sur ce passage.
@@ -1068,6 +1116,46 @@ mod tests {
             }
             f => panic!("{f:?}"),
         }
+    }
+
+    #[test]
+    fn a_slight_overlap_is_another_passage() {
+        let t = take("a", 2.0, 3.0);
+        assert!(t.overlaps(2.0, 3.0) && t.overlaps(2.4, 3.4) && t.overlaps(0.0, 9.0) && t.overlaps(2.5, 2.5));
+        assert!(!t.overlaps(2.9, 4.0) && !t.overlaps(3.0, 4.0) && !t.overlaps(1.0, 2.0000001));
+        let mut t = take("a", 0.0, 10.0);
+        t.parts = vec![(1.0, 2.0), (6.0, 7.0)];
+        assert!(t.covers(1.0, 2.2) && t.covers(6.0, 7.0) && !t.covers(3.0, 4.0) && !t.covers(1.9, 3.0));
+    }
+
+    /// Un déplacement ne s'écrit qu'avec le document.
+    #[test]
+    fn moves_wait_for_the_document() {
+        let d = dir("deplacees");
+        let p = Places::new(&d.join("data"));
+        let doc = d.join("film.detx");
+        let mut s = open(&p, &doc);
+        let id = record(&s, &p, &take("a", 4.0, 5.0), 48000);
+        s.keep(&id, true).unwrap();
+        let start = s.takes()[0].start;
+        s.shift(&[id.clone()], 2.0);
+        let t = s.takes().remove(0);
+        assert_eq!((t.start, t.from, t.to, t.parts[0]), (start + 2.0, 6.0, 7.0, (6.0, 7.0)));
+        drop(s);
+        let mut s = open(&p, &doc);
+        assert_eq!(s.takes()[0].from, 4.0, "document abandonné : la prise aussi");
+        s.shift(&[id.clone()], 2.0);
+        s.settle().unwrap();
+        s.settle().unwrap();
+        assert_eq!(s.takes()[0].from, 6.0, "une seule fois");
+        drop(s);
+        // Le fichier du projet suit aussi.
+        std::fs::remove_dir_all(d.join("data")).unwrap();
+        let s = open(&p, &doc);
+        let t = s.takes().remove(0);
+        assert_eq!((t.start, t.from, t.to, t.parts[0], t.kept), (start + 2.0, 6.0, 7.0, (6.0, 7.0), true));
+        drop(s);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     fn open(p: &Places, doc: &Path) -> Store {

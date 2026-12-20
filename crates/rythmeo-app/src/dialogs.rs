@@ -285,7 +285,7 @@ impl App {
     }
 
     /// Valide une boîte ; renvoie la boîte à afficher ensuite (elle-même si la saisie est refusée).
-    fn accept(&mut self, d: Dialog) -> Option<Dialog> {
+    pub fn accept(&mut self, d: Dialog) -> Option<Dialog> {
         match d {
             Dialog::Goto(s) => match self.doc.rate.parse(&s) {
                 Some(f) => {
@@ -461,6 +461,7 @@ impl App {
                 }
                 // Le décalage est déjà appliqué en direct.
                 if self.doc != *before {
+                    self.follow_lines(&before);
                     self.history.push(*before);
                     self.dirty = true;
                 }

@@ -37,6 +37,8 @@ pub enum Action {
     Edit(usize),
     /// Début d'un déplacement de signe (phrase, signe).
     GrabSign(usize, usize),
+    /// Début du tirage de la fin d'une phrase non terminée : elle est posée sur cette image.
+    GrabEnd(usize, i64),
     /// Image visée ; vrai si Alt est tenu (pas d'aimant).
     DragSign(i64, bool),
     /// Ctrl + glisser : début du déplacement d'une phrase entière.
@@ -108,15 +110,22 @@ fn interact(ui: &Ui, g: &Geometry, v: &View, resp: &egui::Response) -> Vec<Actio
     if resp.drag_started_by(egui::PointerButton::Primary) {
         // Le signe ou la phrase visés sont sous l'endroit où le bouton a été pressé.
         let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
-        let free = v.caret.is_none();
-        let line = (command && free).then(|| v.doc.line_at(g.track_at(origin.y), g.frame(origin.x).round() as i64)).flatten();
-        let hit = if line.is_none() && v.show_grid && free { sign(origin) } else { None };
-        let kind = if line.is_some() { 2u8 } else { hit.is_some() as u8 };
+        let hit = if v.show_grid { sign(origin) } else { None };
+        // Avec Ctrl, un signe pris juste à côté de sa phrase emmène la phrase.
+        let line = command.then(|| v.doc.line_at(g.track_at(origin.y), g.frame(origin.x).round() as i64).or(hit.map(|h| h.0))).flatten();
+        let end = if line.is_none() && hit.is_none() && v.show_grid {
+            v.doc.open_line(g.track_at(origin.y)).map(|i| (i, open_end(ui.painter(), g, v.doc, i))).filter(|(_, x)| (x - origin.x).abs() < 9.0)
+        } else {
+            None
+        };
+        let kind = if line.is_some() { 2u8 } else { (hit.is_some() || end.is_some()) as u8 };
         ui.data_mut(|d| d.insert_temp(drag_id, (kind, g.frame(origin.x))));
         if let Some(i) = line {
             out.push(Action::GrabLine(i));
         } else if let Some((i, j)) = hit {
             out.push(Action::GrabSign(i, j));
+        } else if let Some((i, x)) = end {
+            out.push(Action::GrabEnd(i, (g.frame(x).round() as i64).max(v.doc.lines[i].last_frame() + 1)));
         }
     }
     if resp.dragged_by(egui::PointerButton::Primary) {
@@ -340,7 +349,21 @@ fn paint_line(p: &egui::Painter, g: &Geometry, v: &View, idx: usize, l: &Line, i
             }
             draw_sign(p, Pos2::new(x, r.bottom() - r.height() * 0.1), (r.height() * 0.11).clamp(5.0, 12.0), s.kind, if here { Color32::from_rgb(255, 170, 40) } else { ink });
         }
+        if v.doc.open_line(l.track) == Some(idx) {
+            // Fin à tirer : estompée, car elle n'est pas encore posée.
+            let mut ghost = p.clone();
+            ghost.multiply_opacity(0.55);
+            draw_sign(&ghost, Pos2::new(open_end(p, g, v.doc, idx), r.bottom() - r.height() * 0.1), (r.height() * 0.11).clamp(5.0, 12.0), SignKind::OutOpen, ink);
+        }
     }
+}
+
+/// Où tirer la fin d'une phrase non terminée : au bout de son texte, un peu avant le signe de la phrase suivante.
+fn open_end(p: &egui::Painter, g: &Geometry, doc: &Document, idx: usize) -> f32 {
+    let l = &doc.lines[idx];
+    let text = if l.text.is_empty() { 0.0 } else { caret_x(p, g, l, l.char_len()) };
+    let next = doc.lines.iter().filter(|o| o.track == l.track && o.start() > l.start()).map(Line::start).min();
+    text.max(g.x(l.last_frame() as f64) + 24.0).min(next.map_or(f32::INFINITY, |f| g.x(f as f64) - 10.0))
 }
 
 /// Abscisse du curseur dans une phrase étirée.

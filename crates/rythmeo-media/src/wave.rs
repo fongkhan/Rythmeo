@@ -76,6 +76,11 @@ impl Wave {
         self.peaks.lock().unwrap().len()
     }
 
+    /// Passages où l'on parle, en secondes de fichier, hors de ceux de `taken`.
+    pub fn speech(&self, taken: &[(f64, f64)]) -> Vec<(f64, f64)> {
+        speech(&self.peaks.lock().unwrap(), taken)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -85,6 +90,48 @@ impl Drop for Wave {
     fn drop(&mut self) {
         let _ = self.child.lock().unwrap().kill();
     }
+}
+
+/// Niveau sous lequel tombe la part `q` des crêtes.
+fn level(peaks: &[u8], q: f64) -> u8 {
+    let mut counts = [0usize; 256];
+    peaks.iter().for_each(|p| counts[*p as usize] += 1);
+    let mut left = (peaks.len() as f64 * q) as usize;
+    counts.iter().position(|n| {
+        let here = left < *n;
+        left = left.saturating_sub(*n);
+        here
+    }).unwrap_or(0) as u8
+}
+
+/// Passages plus forts que le fond sonore qui les entoure.
+/// shortcut: mesure le volume, pas la parole ; passer à un détecteur de voix si la musique en propose trop.
+fn speech(peaks: &[u8], taken: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    const QUIET: u8 = 20; // -44 dB
+    const CONTRAST: f32 = 25.0;
+    let at = |s: f64| ((s * RATE as f64).round().max(0.0) as usize).min(peaks.len());
+    let (pause, shortest, around) = (RATE * 2 / 5, RATE / 5, 10 * RATE);
+    let heard: Vec<u8> = peaks.iter().copied().filter(|p| *p > QUIET).collect();
+    let loud = level(&heard, 0.95) as f32;
+    // Un quart de seconde de marge : le début et la fin posés à la main ne tombent pas juste sur le son.
+    let mut hidden = vec![false; peaks.len()];
+    for (a, b) in taken {
+        hidden[at(a - 0.25)..at(b + 0.25)].fill(true);
+    }
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (k, second) in peaks.chunks(RATE).enumerate() {
+        let i = k * RATE;
+        let floor = level(&peaks[i.saturating_sub(around)..(i + around).min(peaks.len())], 0.2) as f32;
+        let limit = (floor + ((loud - floor) * 0.25).max(CONTRAST)).max(QUIET as f32);
+        for (j, _) in second.iter().enumerate().filter(|(j, p)| **p as f32 > limit && !hidden[i + j]) {
+            match runs.last_mut() {
+                Some(r) if i + j - r.1 < pause => r.1 = i + j + 1,
+                _ => runs.push((i + j, i + j + 1)),
+            }
+        }
+    }
+    let sec = |i: usize| i as f64 / RATE as f64;
+    runs.into_iter().filter(|(a, b)| b - a >= shortest).map(|(a, b)| ((sec(a) - 0.05).max(0.0), sec(b) + 0.1)).collect()
 }
 
 fn fill(r: &mut impl Read, buf: &mut [u8]) -> usize {
@@ -116,6 +163,40 @@ mod tests {
         v.extend(16384i16.to_le_bytes().repeat(80));
         assert_eq!(peaks_of(&v), [0, 180]);
         assert_eq!(peaks_of(&i16::MIN.to_le_bytes()), [255]);
+    }
+
+    /// Crêtes d'un son : (durée en secondes, niveau).
+    fn sound(v: &[(f64, u8)]) -> Vec<u8> {
+        v.iter().flat_map(|(s, l)| vec![*l; (s * RATE as f64) as usize]).collect()
+    }
+
+    #[test]
+    fn speech_is_found_over_the_background() {
+        // Un clic bref est ignoré, une courte pause ne coupe pas, une longue si.
+        let p = sound(&[(2.0, 12), (0.8, 140), (0.2, 12), (0.7, 120), (3.0, 12), (0.05, 200), (2.0, 12), (1.0, 100), (2.0, 12)]);
+        let v = speech(&p, &[]);
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert!((v[0].0 - 1.95).abs() < 0.02 && (v[0].1 - 3.8).abs() < 0.02, "{v:?}");
+        assert!((v[1].0 - 8.7).abs() < 0.02 && (v[1].1 - 9.85).abs() < 0.02, "{v:?}");
+        // Une phrase déjà posée n'est pas proposée de nouveau.
+        let v = speech(&p, &[(2.1, 3.6)]);
+        assert!(v.len() == 1 && v[0].0 > 8.0, "{v:?}");
+    }
+
+    #[test]
+    fn speech_follows_the_level_of_each_scene() {
+        // Scène calme, puis la même voix sur une musique constante.
+        let p = sound(&[(20.0, 10), (1.0, 90), (20.0, 10), (20.0, 100), (1.0, 200), (20.0, 100)]);
+        let v = speech(&p, &[]);
+        assert!(v.iter().any(|x| (x.0 - 19.95).abs() < 0.02) && v.iter().any(|x| (x.0 - 60.95).abs() < 0.02), "{v:?}");
+        assert!(v.len() <= 3, "la musique constante n'est pas une suite de phrases : {v:?}");
+    }
+
+    #[test]
+    fn silence_proposes_nothing() {
+        assert!(speech(&[], &[]).is_empty());
+        assert!(speech(&sound(&[(60.0, 0)]), &[]).is_empty());
+        assert!(speech(&sound(&[(60.0, 15)]), &[]).is_empty(), "souffle");
     }
 
     #[test]

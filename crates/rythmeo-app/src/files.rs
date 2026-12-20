@@ -94,6 +94,8 @@ impl App {
         self.refresh_stems();
         self.opening_media = None;
         self.actor_role = None;
+        self.script_filter = Default::default();
+        self.finding = false;
         self.vi = false;
         self.refresh_audio();
         self.track = self.doc.header.last_track;

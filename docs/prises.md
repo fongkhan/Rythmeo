@@ -10,6 +10,9 @@ Le micro tourne pendant l'élan (2 s par défaut) : une attaque en avance n'est 
 Le calage tient compte du retard de la sortie et du micro ; chaque prise se décale ensuite à la milliseconde.
 Une seule prise est retenue par rôle et par instant.
 
+Une phrase déplacée entière emmène ses prises, et Annuler les ramène. Une prise de boucle ne bouge que si toutes ses phrases bougent
+ensemble. Ces déplacements ne s'écrivent qu'avec le document : s'il est fermé sans être enregistré, les prises restent à leur place.
+
 ## Bases
 
 Deux bases SQLite au même format :

@@ -1,6 +1,7 @@
 //! Opérations d'édition. Chaque opération laisse le document trié et cohérent.
 
 use crate::model::*;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 type Res<T = ()> = Result<T, String>;
@@ -336,14 +337,38 @@ impl Document {
         let l = &self.lines[line];
         let (a, b, track) = (l.start(), l.last_frame(), l.track);
         let others = || self.lines.iter().enumerate().filter(move |(i, o)| *i != line && o.track == track).map(|(_, o)| o);
-        let lo = others().filter(|o| o.start() < a).map(|o| o.last_frame()).max().unwrap_or(0).max(0);
-        let hi = others().filter(|o| o.start() > a).map(|o| o.start() - (b - a)).min().unwrap_or(i64::MAX);
+        // Deux phrases ne commencent pas à la même image : une phrase réduite à un signe s'arrête à une image de l'autre.
+        let lo = others().filter(|o| o.start() < a).map(|o| o.last_frame().max(o.start() + 1)).max().unwrap_or(0).max(0);
+        let hi = others().filter(|o| o.start() > a).map(|o| o.start() - (b - a).max(1)).min().unwrap_or(i64::MAX);
         let to = start.clamp(lo, hi.max(lo));
         if lo > hi || self.overlaps(track, to, to + b - a, Some(line)) {
             return Err("La phrase en chevaucherait une autre.".into());
         }
         self.lines[line].shift(to - a);
         Ok((self.resort(line), to))
+    }
+
+    /// Pour chaque phrase, de combien d'images elle a été déplacée entière dans `after` ; zéro si elle a changé autrement.
+    /// Les phrases identiques d'une piste gardent leur ordre : aucune opération ne les croise.
+    pub fn moved_lines(&self, after: &Document) -> Vec<i64> {
+        fn groups(d: &Document) -> HashMap<(u8, Option<&str>, &str, Vec<i64>), Vec<usize>> {
+            let mut m: HashMap<_, Vec<usize>> = HashMap::new();
+            for (i, l) in d.lines.iter().enumerate() {
+                let shape = l.signs.iter().map(|s| s.frame - l.start()).collect();
+                m.entry((l.track, l.role.as_deref(), l.text.as_str(), shape)).or_default().push(i);
+            }
+            m
+        }
+        let mut moves = vec![0; self.lines.len()];
+        let new = groups(after);
+        for (k, old) in groups(self) {
+            if let Some(new) = new.get(&k).filter(|n| n.len() == old.len()) {
+                for (i, j) in old.into_iter().zip(new) {
+                    moves[i] = after.lines[*j].start() - self.lines[i].start();
+                }
+            }
+        }
+        moves
     }
 
     /// Changement de plan le plus proche de `frame`, à `tol` images près ; sinon `frame`.
@@ -669,6 +694,40 @@ impl Document {
 mod tests {
     use super::*;
     use SignKind::*;
+
+    #[test]
+    fn an_open_line_goes_up_to_its_neighbour() {
+        let mut d = doc(); // 100..150
+        d.add_sign(0, 200, InOpen).unwrap();
+        assert_eq!(d.move_line(1, 0).unwrap(), (1, 150), "au contact de la précédente");
+        let mut d = Document::new();
+        d.add_sign(0, 10, InOpen).unwrap();
+        d.paste_line(&doc().lines[0], 0, 100).unwrap();
+        assert_eq!(d.move_line(0, 130).unwrap(), (0, 99), "juste avant la suivante");
+    }
+
+    #[test]
+    fn moved_lines_are_recognised() {
+        let mut d = doc(); // 100..150, piste 1
+        let twin = d.lines[0].clone();
+        d.paste_line(&twin, 0, 200).unwrap();
+        let before = d.clone();
+        assert_eq!(before.moved_lines(&d), [0, 0]);
+        d.move_line(1, 210).unwrap();
+        assert_eq!(before.moved_lines(&d), [0, 10]);
+        assert_eq!(d.moved_lines(&before), [0, -10], "dans l'autre sens, pour Annuler");
+        // Deux phrases identiques décalées d'autant que leur écart : elles ne se confondent pas.
+        let mut d = before.clone();
+        d.shift_all(100).unwrap();
+        assert_eq!(before.moved_lines(&d), [100, 100]);
+        // Étirée, ou une de plus : rien n'a été déplacé.
+        let mut d = before.clone();
+        d.move_sign(1, 2, 260).unwrap();
+        assert_eq!(before.moved_lines(&d), [0, 0]);
+        let mut d = before.clone();
+        d.paste_line(&twin, 0, 10).unwrap();
+        assert_eq!(before.moved_lines(&d), [0, 0]);
+    }
 
     fn doc() -> Document {
         let mut d = Document::new();

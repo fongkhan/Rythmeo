@@ -101,6 +101,7 @@ impl App {
                 ui.separator();
                 item(ui, o, "Rôles…", "Ctrl+R", Cmd::Roles);
                 item(ui, o, "Détection des changements de plan…", "", Cmd::DetectShots);
+                item(ui, o, "Proposer des phrases depuis le son…", "", Cmd::DetectLines);
                 item(ui, o, "Vérifier", "F4", Cmd::Verify);
                 item(ui, o, "Statistiques par rôle…", "", Cmd::Stats);
                 item(ui, o, "Décaler la rythmo…", "", Cmd::Shift);

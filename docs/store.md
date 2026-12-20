@@ -74,10 +74,10 @@ DDD garde un envoi prêt 6 h, un résultat 72 h, une vidéo tant qu'elle reste d
 
 ## Nouveautés de cette version
 
-- Avancement de la séance d'enregistrement par rôle et par boucle
-- Ctrl + Maj + N : phrase suivante encore sans voix
-- Plan de séance en page web, rôle par rôle et boucle par boucle
-- Raccourcis clavier modifiables dans la fenêtre d'aide (F1)
+- Phrases proposées depuis le son : les passages parlés deviennent des phrases vides à cocher
+- Les prises suivent leur phrase quand on la déplace
+- Signe de fin à tirer au bout d'une phrase en cours, pour étirer son texte
+- Phrases et signes à glisser même pendant la saisie
 
 ## Légendes des captures
 

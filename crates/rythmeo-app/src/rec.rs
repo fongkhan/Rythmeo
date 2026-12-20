@@ -240,7 +240,45 @@ impl App {
             None if self.rec.opening.is_none() => self.open_takes(None),
             None => {}
         }
+        // Après la copie d'un « Enregistrer sous » : les prises de l'ancien document restent où il les attend.
+        self.with_store(Store::settle);
         self.rec.refresh();
+    }
+
+    /// Les prises suivent les phrases déplacées depuis `before`, si toutes les leurs ont bougé d'autant.
+    pub fn follow_lines(&mut self, before: &Document) {
+        let same_time = before.rate == self.doc.rate && before.header.timestamp == self.doc.header.timestamp;
+        if self.rec.takes.is_empty() || !same_time {
+            return;
+        }
+        let moves = before.moved_lines(&self.doc);
+        if moves.iter().all(|d| *d == 0) {
+            return;
+        }
+        let film = |f: i64| self.film_time(f as f64);
+        let (mut ids, mut stay) = (HashMap::<i64, Vec<String>>::new(), false);
+        for t in self.rec.takes.iter().filter(|t| t.state != State::Recording) {
+            let mut own = before.lines.iter().zip(&moves)
+                .filter(|(l, _)| !l.is_open() && l.role.as_deref().unwrap_or_default() == t.role && t.covers(film(l.start()), film(l.last_frame()))).map(|(_, d)| *d);
+            let Some(d) = own.next() else { continue };
+            let rest: Vec<i64> = own.collect();
+            if rest.iter().all(|x| *x == d) {
+                ids.entry(d).or_default().push(t.id.clone());
+            } else {
+                stay = true;
+            }
+        }
+        ids.remove(&0);
+        let fps = self.fps();
+        if !ids.is_empty() {
+            self.with_store(|s| {
+                ids.iter().for_each(|(d, ids)| s.shift(ids, *d as f64 / fps));
+                Ok(())
+            });
+        }
+        if stay {
+            self.say("Une prise de boucle reste à sa place : ses phrases n'ont pas toutes bougé ensemble.");
+        }
     }
 
     pub fn with_store(&mut self, f: impl FnOnce(&mut Store) -> Result<(), String>) {

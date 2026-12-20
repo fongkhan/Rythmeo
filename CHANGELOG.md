@@ -1,3 +1,14 @@
+Rythmeo 0.10.0
+
+- Édition > Proposer des phrases depuis le son : les passages où l'on parle deviennent des phrases vides, à cocher avant de les ajouter. Seul le volume compte : une musique forte peut gêner ; la voix séparée par DDD donne le meilleur résultat.
+- Les prises suivent leur phrase quand on la déplace ou qu'on décale la rythmo, et reviennent avec Annuler. Une prise de boucle ne bouge que si toutes ses phrases bougent ensemble.
+- Une phrase sans fin se déplace jusqu'à sa voisine ; une phrase déjà calée sur un changement de plan y reste.
+- Une phrase et ses signes se glissent à la souris même pendant la saisie de son texte, qui est alors validée.
+- Une phrase sans fin montre un signe de fin estompé au bout de son texte : le tirer pose la fin et étire le texte.
+- K lit en boucle même avec Verr. Maj.
+- Le filtre du script revient à « Toutes les phrases » à l'ouverture d'un autre projet.
+- La fenêtre F1 montre les raccourcis modifiés aussi sur les lignes à deux touches.
+
 Rythmeo 0.9.0
 
 - Séance d'enregistrement (pied du panneau Voix, « Avancement ») : pour chaque rôle, les phrases déjà enregistrées sur le total, et par boucle ce qui reste à faire.

@@ -2111,6 +2111,106 @@ fn ctrl_drag_moves_the_line_under_the_mouse() {
     assert_eq!(h.state().transport.pos, pos, "la bande n'a pas défilé");
 }
 
+/// Glisse à la souris sur la piste 1, d'un décalage en pixels depuis la barre de synchro à un autre.
+fn drag_band(h: &mut H, from: f32, to: f32, m: Modifiers) {
+    use eframe::egui::{PointerButton, Pos2};
+    let at = |x: f32| Pos2::new(1360.0 * 0.25 + x, 610.0);
+    let events = [
+        Event::PointerMoved(at(from)),
+        Event::PointerButton { pos: at(from), button: PointerButton::Primary, pressed: true, modifiers: m },
+        Event::PointerMoved(at(to)),
+        Event::PointerButton { pos: at(to), button: PointerButton::Primary, pressed: false, modifiers: m },
+    ];
+    for e in events {
+        h.input_mut().modifiers = m;
+        h.input_mut().events.push(e);
+        h.step();
+    }
+}
+
+#[test]
+fn a_line_being_typed_can_be_dragged() {
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    let t0 = dubbing(&mut h);
+    h.state_mut().rec.panel = false;
+    h.state_mut().settings.zoom = 2.0;
+    h.state_mut().track = 0;
+    h.state_mut().goto(t0 + 60);
+    h.state_mut().enter_edit(0);
+    h.step();
+    // La fin, à l'image 75, tirée de 10 images : le texte s'étire.
+    drag_band(&mut h, 30.0, 50.0, Modifiers::ALT);
+    assert_eq!((h.state().doc.lines[0].start(), h.state().doc.lines[0].last_frame()), (t0 + 50, t0 + 85));
+    assert!(h.state().editing.is_none());
+    h.state_mut().run(Cmd::Undo, &ctx);
+    assert_eq!(h.state().doc.lines[0].last_frame(), t0 + 75);
+}
+
+#[test]
+fn an_unfinished_line_dragged_by_its_sign_stops_before_the_next() {
+    let mut h = harness(None);
+    let t0 = dubbing(&mut h);
+    h.state_mut().rec.panel = false;
+    h.state_mut().settings.zoom = 2.0;
+    h.state_mut().track = 0;
+    let i = h.state_mut().doc.add_sign(0, t0 + 20, rythmeo_core::SignKind::InOpen).unwrap();
+    h.state_mut().goto(t0 + 20);
+    for (edit, from) in [(false, 1.0), (true, 1.0), (false, -4.0)] {
+        h.state_mut().doc.move_line(i, t0 + 20).unwrap();
+        if edit {
+            h.state_mut().enter_edit(i);
+        }
+        h.step();
+        // Pris sur son signe ou un peu à gauche, et lancé d'un coup au-delà de la phrase 50..75.
+        drag_band(&mut h, from, 240.0, Modifiers::COMMAND | Modifiers::ALT);
+        assert_eq!(h.state().doc.lines[i].start(), t0 + 49, "saisie {edit}, pris à {from}");
+        assert!(h.state().doc.lines[i].is_open());
+    }
+}
+
+/// Une phrase sans fin montre un signe de fin à tirer, au bout de son texte, même pendant la saisie.
+#[test]
+fn an_unfinished_line_is_stretched_by_its_end_handle() {
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    let t0 = dubbing(&mut h);
+    h.state_mut().rec.panel = false;
+    h.state_mut().settings.zoom = 2.0;
+    h.state_mut().track = 0;
+    let i = h.state_mut().doc.add_sign(0, t0 + 200, SignKind::InOpen).unwrap();
+    h.state_mut().goto(t0 + 200);
+    h.step();
+    // Sans texte, la poignée est à 24 pixels du début.
+    drag_band(&mut h, 24.0, 100.0, Modifiers::ALT);
+    assert_eq!(h.state().doc.lines[i].out(), Some(t0 + 250));
+    h.state_mut().run(Cmd::Undo, &ctx);
+    assert!(h.state().doc.lines[i].is_open());
+    // Avec du texte en cours de saisie, elle est au bout du texte.
+    h.state_mut().enter_edit(i);
+    h.state_mut().keys.push(Event::Text("bonjour".into()));
+    h.step();
+    shot(&mut h, "fin-a-tirer");
+    let x = (24..600).step_by(6).map(|x| x as f32).find(|&x| {
+        h.state_mut().goto(t0 + 200);
+        h.step();
+        drag_band(&mut h, x, 700.0, Modifiers::ALT);
+        !h.state().doc.lines[i].is_open()
+    });
+    assert!(x.is_some_and(|x| x > 40.0), "{x:?}");
+    assert_eq!((h.state().doc.lines[i].start(), h.state().doc.lines[i].out()), (t0 + 200, Some(t0 + 550)));
+    assert_eq!(h.state().doc.lines[i].text, "bonjour");
+    h.state_mut().run(Cmd::Undo, &ctx);
+    assert!(h.state().doc.lines[i].is_open());
+    assert_eq!(h.state().doc.lines[i].text, "bonjour");
+    // Une voisine toute proche : la poignée s'arrête avant elle.
+    let (i, _) = h.state_mut().doc.move_sign(i, 0, t0 + 80).unwrap();
+    h.state_mut().goto(t0 + 80);
+    h.step();
+    drag_band(&mut h, 30.0, 100.0, Modifiers::ALT);
+    assert_eq!(h.state().doc.lines[i].out(), Some(t0 + 95));
+}
+
 #[test]
 fn undo_during_a_line_drag_ends_the_drag_first() {
     use crate::rythmo::Action::*;
@@ -2141,4 +2241,158 @@ fn recent_files_are_not_checked_on_every_frame() {
     assert_eq!(h.state().recent_present(), [true, true]);
     std::fs::remove_file(&p).unwrap();
     assert_eq!(h.state().recent_present(), [true, true], "gardé quelques secondes, pas relu à chaque image");
+}
+
+#[test]
+fn caps_lock_does_not_change_k() {
+    let mut h = harness(None);
+    let t0 = dubbing(&mut h);
+    let press = |h: &mut H, t: &str, m: Modifiers| {
+        h.state_mut().goto(t0 + 60);
+        h.state_mut().keys.push(Event::Key { key: Key::K, physical_key: None, pressed: true, repeat: false, modifiers: m });
+        h.state_mut().keys.push(Event::Text(t.into()));
+        h.step();
+        let looping = h.state().repeat.is_some();
+        assert!(h.state().transport.playing());
+        h.state_mut().stop();
+        looping
+    };
+    h.state_mut().track = 0;
+    assert!(press(&mut h, "K", Modifiers::NONE), "Verr. Maj : K boucle");
+    assert!(!press(&mut h, "k", Modifiers::SHIFT), "Verr. Maj et Maj : une fois");
+    assert!(!press(&mut h, "K", Modifiers::SHIFT));
+    assert!(press(&mut h, "k", Modifiers::NONE));
+}
+
+#[test]
+fn a_line_already_on_a_shot_stays_there() {
+    use crate::rythmo::Action::*;
+    let mut h = harness(None);
+    let t0 = dubbing(&mut h);
+    h.state_mut().settings.zoom = 2.0; // 8 pixels = 4 images
+    // Phrase 50..75 : début sur un plan, fin à 3 images d'un autre.
+    h.state_mut().doc.add_shot(t0 + 50).unwrap();
+    h.state_mut().doc.add_shot(t0 + 78).unwrap();
+    h.state_mut().rythmo_action(GrabLine(0));
+    h.state_mut().rythmo_action(DragLine(0, false));
+    h.state_mut().rythmo_action(Drop);
+    assert_eq!(h.state().doc.lines[0].start(), t0 + 50);
+}
+
+#[test]
+fn another_project_shows_the_whole_script() {
+    use crate::views::ScriptFilter;
+    let mut h = harness(None);
+    h.state_mut().script_filter = ScriptFilter::NoText;
+    h.state_mut().dirty = false;
+    h.state_mut().new_document();
+    assert!(h.state().script_filter == ScriptFilter::All);
+}
+
+/// La prise suit sa phrase, et Annuler la ramène ; rien n'est écrit avant d'enregistrer le document.
+#[test]
+fn takes_follow_their_line() {
+    use crate::rythmo::Action::*;
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    h.state_mut().goto(90000);
+    h.state_mut().doc.header.timestamp = 90000;
+    let t0 = dubbing(&mut h);
+    h.state_mut().track = 0;
+    h.state_mut().goto(t0 + 60);
+    record(&mut h, 2.0, 99.0);
+    let start = h.state().rec.takes[0].start;
+    let at = |h: &H| (h.state().rec.takes[0].from, h.state().line_voice(0));
+    assert_eq!(at(&h), (2.0, Some(true)));
+    h.state_mut().rythmo_action(GrabLine(0));
+    h.state_mut().rythmo_action(DragLine(25, true));
+    h.state_mut().rythmo_action(Drop);
+    assert_eq!(at(&h), (3.0, Some(true)));
+    assert!((h.state().rec.takes[0].start - start - 1.0).abs() < 1e-9, "le son aussi");
+    h.state_mut().run(Cmd::Undo, &ctx);
+    assert_eq!(at(&h), (2.0, Some(true)));
+    h.state_mut().run(Cmd::Redo, &ctx);
+    assert_eq!(at(&h), (3.0, Some(true)));
+    // Décaler toute la rythmo.
+    h.state_mut().run(Cmd::Shift, &ctx);
+    if let Some(crate::dialogs::Dialog::Shift { before, .. }) = &mut h.state_mut().dialog {
+        assert_eq!(before.lines[0].start(), t0 + 75);
+    }
+    h.state_mut().doc.shift_all(50).unwrap();
+    let d = h.state_mut().dialog.take().unwrap();
+    h.state_mut().accept(d);
+    assert_eq!(at(&h), (5.0, Some(true)));
+    // Tirer un signe, ou changer le timestamp, ne déplace pas la voix.
+    h.state_mut().rythmo_action(GrabSign(0, 1));
+    h.state_mut().rythmo_action(DragSign(t0 + 160, true));
+    h.state_mut().rythmo_action(Drop);
+    assert_eq!(at(&h).0, 5.0);
+    h.state_mut().edit(|d| {
+        d.header.timestamp -= 25;
+        Ok(())
+    });
+    h.state_mut().run(Cmd::Undo, &ctx);
+    assert_eq!(at(&h).0, 5.0);
+    h.state_mut().close_takes();
+}
+
+/// Une boucle dont une seule phrase bouge reste où elle est.
+#[test]
+fn a_loop_take_moves_only_as_a_whole() {
+    use crate::rythmo::Action::*;
+    let mut h = harness(None);
+    h.state_mut().goto(90000);
+    h.state_mut().doc.header.timestamp = 90000;
+    let t0 = dubbing(&mut h);
+    h.state_mut().doc.lines[1].role = h.state().doc.lines[0].role.clone();
+    h.state_mut().rec.by_loop = true;
+    h.state_mut().track = 0;
+    h.state_mut().goto(t0 + 60);
+    record(&mut h, 2.0, 99.0);
+    assert_eq!(h.state().rec.takes[0].parts.len(), 2);
+    let from = h.state().rec.takes[0].from;
+    h.state_mut().rythmo_action(GrabLine(1));
+    h.state_mut().rythmo_action(DragLine(10, true));
+    h.state_mut().rythmo_action(Drop);
+    assert_eq!(h.state().rec.takes[0].from, from);
+    assert!(h.state().status().contains("boucle"), "{}", h.state().status());
+    h.state_mut().edit(|d| d.shift_all(25));
+    assert_eq!(h.state().rec.takes[0].from, from + 1.0);
+    h.state_mut().close_takes();
+}
+
+/// Les passages sonores deviennent des phrases vides, à cocher, annulables en une fois.
+#[test]
+fn lines_are_proposed_from_the_sound() {
+    use crate::dialogs::Dialog;
+    let sound = "aevalsrc='if(between(t,1,2)+between(t,4,5.5)+between(t,8,9),0.5*sin(440*2*PI*t),0)':d=11";
+    let Some(p) = generate("phrases.mkv", &[&PICTURE[..], &["-f", "lavfi", "-i", sound, "-c:v", "ffv1", "-c:a", "flac"]].concat()) else { return };
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    h.state_mut().run(Cmd::DetectLines, &ctx);
+    h.step();
+    assert!(h.state().dialog.is_none(), "sans son, un message");
+    open_media(&mut h, &p);
+    // Forme d'onde masquée : le son est analysé quand même.
+    h.state_mut().settings.waveform = false;
+    let t0 = h.state().doc.header.timestamp;
+    for (f, k) in [(t0 + 100, "2"), (t0 + 138, "3")] {
+        h.state_mut().goto(f);
+        text(&mut h, k);
+    }
+    h.state_mut().run(Cmd::DetectLines, &ctx);
+    until(&mut h, "les phrases proposées", |h| h.state().dialog.is_some());
+    shot(&mut h, "phrases-du-son");
+    assert_eq!(h.state().doc.lines.len(), 1, "rien sans accord");
+    let d = h.state_mut().dialog.take().unwrap();
+    let Dialog::Proposals(list) = &d else { panic!() };
+    assert!(list.len() == 2 && list.iter().all(|l| l.0 && l.1.text.is_empty()), "{list:?}");
+    h.state_mut().accept(d);
+    let l: Vec<_> = h.state().doc.lines.iter().map(|l| (l.start() - t0, l.last_frame() - t0, l.role.is_none())).collect();
+    assert!(l.len() == 3 && (l[0].0 - 25).abs() <= 3 && (l[0].1 - 50).abs() <= 4 && (l[2].0 - 200).abs() <= 3 && l[0].2, "{l:?}");
+    h.state_mut().run(Cmd::Undo, &ctx);
+    assert_eq!(h.state().doc.lines.len(), 1);
+    h.step();
+    assert!(h.state().wave.is_none(), "l'onde reste masquée");
+    h.state_mut().settings.waveform = true;
 }

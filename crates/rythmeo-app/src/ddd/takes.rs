@@ -29,6 +29,12 @@ pub struct Line {
     analyse: Option<Analysis>,
 }
 
+impl Line {
+    fn at(&self, p: (f64, f64)) -> bool {
+        (self.debut - p.0).abs() < 0.001 && (self.fin - p.1).abs() < 0.001
+    }
+}
+
 #[derive(Default)]
 pub struct State {
     waiting: VecDeque<String>,
@@ -116,12 +122,26 @@ fn lines_of(t: &Take) -> Vec<(f64, f64)> {
 
 /// Lignes qui restent à analyser, sans celles que DDD refuserait.
 fn missing(t: &Take, note: Option<&Note>) -> Vec<(f64, f64)> {
+    let known = match note {
+        Some(Note::Lines { lignes }) => in_place(t, lignes.clone()),
+        _ => Vec::new(),
+    };
     let done = |p: &(f64, f64)| match note {
         None => false,
-        Some(Note::Lines { lignes }) => lignes.iter().any(|l| (l.debut - p.0).abs() < 0.001 && (l.fin - p.1).abs() < 0.001),
+        Some(Note::Lines { .. }) => known.iter().any(|l| l.at(*p)),
         Some(_) => true,
     };
     lines_of(t).into_iter().filter(|p| p.1 > p.0 && p.1 - p.0 <= MAX_TAKE && !done(p)).collect()
+}
+
+/// Résultats recalés sur les lignes de la prise, qui a pu suivre ses phrases depuis l'analyse.
+/// shortcut: une seule ligne analysée, et une autre de même durée : on peut les confondre ; garder un numéro de ligne si cela arrive.
+fn in_place(t: &Take, lignes: Vec<Line>) -> Vec<Line> {
+    let lines = lines_of(t);
+    let moved = |d: f64| lignes.iter().map(|l| Line { debut: l.debut + d, fin: l.fin + d, ..*l }).collect::<Vec<_>>();
+    let first = lignes.first().map_or(0.0, |l| l.debut);
+    std::iter::once(0.0).chain(lines.iter().map(|p| p.0 - first)).map(moved)
+        .find(|v| v.iter().all(|l| lines.iter().any(|p| l.at(*p)))).unwrap_or(lignes)
 }
 
 /// Ajoute le résultat d'une ligne à ceux de la prise.
@@ -130,7 +150,7 @@ fn add(t: &Take, note: Option<Note>, part: (f64, f64), analyse: Option<Analysis>
         return analyse.map_or(Note::Silent { aucune_parole: true }, Note::Done);
     }
     let mut lignes = match note {
-        Some(Note::Lines { lignes }) => lignes,
+        Some(Note::Lines { lignes }) => in_place(t, lignes),
         _ => Vec::new(),
     };
     lignes.push(Line { debut: part.0, fin: part.1, analyse });
@@ -476,6 +496,22 @@ mod tests {
         assert_eq!(end(&[0.0, 2.0, 2.0004, 3.2, 4.0]), 3.2, "ni la ligne elle-même, ni celles d'avant");
         assert_eq!(end(&[3.6]), 3.5);
         assert_eq!(end(&[2.5, 3.2]), 3.0, "jamais avant la fin de la ligne");
+    }
+
+    #[test]
+    fn a_moved_take_keeps_its_results() {
+        let a = Some(Analysis { decalage_attaque_s: 0.0, score: 80.0, duree_parole_s: 1.0 });
+        let mut t = Take {
+            id: String::new(), role: String::new(), role_name: String::new(), number: 1, start: 0.0, from: 1.0, to: 6.0, rate: 48000, frames: 0,
+            status: rythmeo_media::takes::Status::Proposed, kept: true, nudge: 0, parts: vec![(1.0, 2.0), (4.0, 6.0)], issues: String::new(), lufs: None, peak: None,
+            created: 0, touched: 0, state: TakeState::Ready,
+        };
+        let note = add(&t, None, (4.0, 6.0), a);
+        // Toute la boucle avance de dix secondes.
+        t.parts = vec![(11.0, 12.0), (14.0, 16.0)];
+        assert_eq!(missing(&t, Some(&note)), [(11.0, 12.0)]);
+        let note = add(&t, Some(note), (11.0, 12.0), a);
+        assert!(missing(&t, Some(&note)).is_empty(), "{note:?}");
     }
 
     #[test]
