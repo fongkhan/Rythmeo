@@ -65,6 +65,7 @@ $manifest = @"
         <uap:Extension Category="windows.fileTypeAssociation">
           <uap:FileTypeAssociation Name="detx">
             <uap:DisplayName>Bande rythmo DetX</uap:DisplayName>
+            <uap:Logo>Assets\DetxLogo.png</uap:Logo>
             <uap:SupportedFileTypes>
               <uap:FileType>.detx</uap:FileType>
               <uap:FileType>.det</uap:FileType>

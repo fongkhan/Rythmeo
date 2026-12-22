@@ -27,6 +27,8 @@ cp LICENSE "$app/Contents/Resources/LICENSE.txt"
 python3 tools/licences.py "$triple" "$app/Contents/Resources/THIRD-PARTY.txt"
 cargo run -q --locked --release -p rythmeo-app --example icon -- "$stage/Rythmeo.iconset"
 iconutil -c icns "$stage/Rythmeo.iconset" -o "$app/Contents/Resources/Rythmeo.icns"
+cargo run -q --locked --release -p rythmeo-app --example icon -- "$stage/Detx.iconset" detx
+iconutil -c icns "$stage/Detx.iconset" -o "$app/Contents/Resources/Detx.icns"
 
 cat > "$app/Contents/Info.plist" <<END
 <?xml version="1.0" encoding="UTF-8"?>
@@ -52,6 +54,7 @@ cat > "$app/Contents/Info.plist" <<END
   <array>
     <dict>
       <key>CFBundleTypeName</key><string>Bande rythmo DetX</string>
+      <key>CFBundleTypeIconFile</key><string>Detx</string>
       <key>CFBundleTypeRole</key><string>Editor</string>
       <key>LSHandlerRank</key><string>Owner</string>
       <key>LSItemContentTypes</key><array><string>io.github.fongkhan.rythmeo.detx</string></array>
@@ -68,6 +71,7 @@ cat > "$app/Contents/Info.plist" <<END
     <dict>
       <key>UTTypeIdentifier</key><string>io.github.fongkhan.rythmeo.detx</string>
       <key>UTTypeDescription</key><string>Bande rythmo DetX</string>
+      <key>UTTypeIconFile</key><string>Detx</string>
       <key>UTTypeConformsTo</key><array><string>public.xml</string></array>
       <key>UTTypeTagSpecification</key>
       <dict><key>public.filename-extension</key><array><string>detx</string></array></dict>

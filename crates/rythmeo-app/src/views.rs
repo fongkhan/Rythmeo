@@ -377,7 +377,8 @@ impl App {
         let v = rythmo::View {
             doc: &self.doc, pos: self.transport.pos, zoom: self.settings.zoom * self.settings.actor_zoom * band_h / 290.0, track: u8::MAX,
             show_text: true, show_grid: false, dark: true, caret: None, interactive: false, wave: None,
-            focus: self.actor_role.as_deref(),
+            focus: self.actor_role.as_deref().filter(|_| !self.settings.contrast),
+            bold: self.settings.contrast,
         };
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(band), |ui| rythmo::show(ui, band.size(), &v));
         let frame = self.transport.frame();
@@ -402,6 +403,7 @@ impl App {
             show_grid: self.show_grid, dark: self.settings.dark, caret, interactive,
             wave: self.wave.as_ref().zip(self.audio_source().map(|s| s.2)),
             focus: None,
+            bold: self.settings.contrast,
         };
         let (acts, resp) = rythmo::show(ui, size, &v);
         for a in acts {
@@ -490,7 +492,25 @@ impl App {
             let (mode, col) = if self.editing.is_some() { ("ÉDITION", Color32::from_rgb(255, 170, 40)) } else { ("DÉTECTION", Color32::from_rgb(90, 150, 255)) };
             ui.label(RichText::new(mode).strong().color(col));
             ui.separator();
-            ui.label(if self.muted { "muet" } else if self.vi { "VI" } else { self.heard_now().short() });
+            // VO ou VI d'un clic ; la VI n'existe qu'avec un fichier associé.
+            let (vi, f2) = (self.audio_file.is_some(), crate::command::key_label("F2"));
+            if ui.selectable_label(!self.vi, self.heard_now().short()).on_hover_text(format!("Son de la vidéo ({f2})")).clicked() && self.vi {
+                cmds.push(Cmd::SwapAudio);
+            }
+            let tip = if vi { format!("Fichier audio VI ({f2})") } else { "Aucune VI : Fichier > Associer un fichier audio".into() };
+            if ui.add_enabled(vi, egui::SelectableLabel::new(self.vi, "VI")).on_hover_text(&tip).on_disabled_hover_text(&tip).clicked() && !self.vi {
+                cmds.push(Cmd::SwapAudio);
+            }
+            if self.muted {
+                ui.label("muet");
+            }
+            let mut v = self.settings.volume;
+            let r = ui.add(egui::Slider::new(&mut v, 0.0..=1.0).show_value(false).step_by(0.1)).on_hover_text(format!("Volume {} % ({})", (v * 100.0).round(), crate::command::key_label("Ctrl + + / -")));
+            // Lu par un lecteur d'écran, et dans les essais, en pour cent.
+            r.widget_info(|| egui::WidgetInfo::slider(true, (v * 100.0).round() as f64, "Volume"));
+            if r.changed() {
+                self.set_volume(v);
+            }
             if let Some(i) = self.current_line() {
                 let l = &self.doc.lines[i];
                 ui.separator();

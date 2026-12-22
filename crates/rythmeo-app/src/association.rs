@@ -76,7 +76,7 @@ mod imp {
         let classes = software.create_subkey("Classes")?.0;
         let prog = classes.create_subkey(PROG_ID)?.0;
         prog.set_value("", &"Bande rythmo DetX")?;
-        prog.create_subkey("DefaultIcon")?.0.set_value("", &format!("\"{}\",0", exe.display()))?;
+        prog.create_subkey("DefaultIcon")?.0.set_value("", &format!("\"{}\",-2", exe.display()))?;
         prog.create_subkey(r"shell\open\command")?.0.set_value("", &command(exe))?;
 
         let ext = classes.create_subkey(".detx")?.0;
@@ -177,6 +177,8 @@ mod imp {
                 register_in(&s.0, exe).unwrap();
             }
             assert_eq!(registered_command(&s.0).unwrap(), "\"E:\\Program Files\\x y\\rythmeo.exe\" \"%1\"");
+            let icon: String = s.0.open_subkey(r"Classes\Rythmeo.DetX\DefaultIcon").unwrap().get_value("").unwrap();
+            assert_eq!(icon, "\"E:\\Program Files\\x y\\rythmeo.exe\",-2", "l'icône des documents");
             let d: String = s.0.open_subkey(r"Classes\.detx").unwrap().get_value("").unwrap();
             assert_eq!(d, PROG_ID);
             let cap: String = s.0.open_subkey("RegisteredApplications").unwrap().get_value(APP).unwrap();

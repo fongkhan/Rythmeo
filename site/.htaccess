@@ -1,0 +1,22 @@
+# Visiteurs en http renvoyés vers https. Derrière Cloudflare, le serveur peut recevoir du http :
+# X-Forwarded-Proto dit alors ce que le visiteur a demandé, et évite une boucle.
+<IfModule mod_rewrite.c>
+RewriteEngine On
+# Sauf les vérifications de certificat, qui passent par http.
+RewriteCond %{REQUEST_URI} !^/\.well-known/
+RewriteCond %{HTTPS} off
+RewriteCond %{HTTP:X-Forwarded-Proto} !https
+RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+</IfModule>
+<IfModule mod_deflate.c>
+AddOutputFilterByType DEFLATE text/html text/css text/javascript application/javascript text/plain
+</IfModule>
+<IfModule mod_headers.c>
+# Images et police : un mois. Page, style et script : revérifiés à chaque visite.
+<FilesMatch "\.(webp|jpg|png|woff)$">
+Header set Cache-Control "public, max-age=2592000"
+</FilesMatch>
+<FilesMatch "\.(html|css|js)$">
+Header set Cache-Control "no-cache"
+</FilesMatch>
+</IfModule>

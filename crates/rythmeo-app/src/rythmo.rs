@@ -29,6 +29,8 @@ pub struct View<'a> {
     pub wave: Option<(&'a Wave, f64)>,
     /// Rôle mis en avant : les autres sont estompés.
     pub focus: Option<&'a str>,
+    /// Contraste renforcé : traits plus épais, signes plus grands.
+    pub bold: bool,
 }
 
 pub enum Action {
@@ -246,11 +248,11 @@ fn paint(ui: &Ui, g: &Geometry, v: &View) {
     }
     for &s in v.doc.shots.iter().filter(|s| (f0..=f1).contains(s)) {
         let x = g.x(s as f64);
-        p.extend(Shape::dashed_line(&[Pos2::new(x, g.rect.top()), Pos2::new(x, g.rect.bottom())], Stroke::new(1.5_f32, ink), 6.0, 5.0));
+        p.extend(Shape::dashed_line(&[Pos2::new(x, g.rect.top()), Pos2::new(x, g.rect.bottom())], Stroke::new(if v.bold { 3.0_f32 } else { 1.5 }, ink), 6.0, 5.0));
     }
     for l in v.doc.loops.iter().filter(|l| (f0..=f1).contains(&l.frame)) {
         let (x, c) = (g.x(l.frame as f64), Color32::from_rgb(70, 130, 255));
-        p.line_segment([Pos2::new(x, g.rect.top()), Pos2::new(x, g.rect.bottom())], Stroke::new(3.0_f32, c));
+        p.line_segment([Pos2::new(x, g.rect.top()), Pos2::new(x, g.rect.bottom())], Stroke::new(if v.bold { 5.0_f32 } else { 3.0 }, c));
         let m = g.rect.center().y;
         for d in [-1.0, 1.0] {
             p.line_segment([Pos2::new(x - 8.0, m - 8.0 * d), Pos2::new(x + 8.0, m + 8.0 * d)], Stroke::new(3.0_f32, c));
@@ -266,7 +268,7 @@ fn paint(ui: &Ui, g: &Geometry, v: &View) {
         paint_line(&p, g, v, i, l, ink);
     }
 
-    p.line_segment([Pos2::new(g.sync_x, g.rect.top()), Pos2::new(g.sync_x, g.rect.bottom())], Stroke::new(2.0_f32, Color32::from_rgb(235, 60, 50)));
+    p.line_segment([Pos2::new(g.sync_x, g.rect.top()), Pos2::new(g.sync_x, g.rect.bottom())], Stroke::new(if v.bold { 4.0_f32 } else { 2.0 }, Color32::from_rgb(235, 60, 50)));
 }
 
 /// Couleur de texte d'un rôle, éclaircie sur fond sombre.
@@ -347,13 +349,13 @@ fn paint_line(p: &egui::Painter, g: &Geometry, v: &View, idx: usize, l: &Line, i
                 let st = Stroke::new(1.0_f32, ink.gamma_multiply(if s.anchor.is_some() { 0.7 } else { 0.25 }));
                 p.line_segment([Pos2::new(x, band.top()), Pos2::new(x, band.bottom())], st);
             }
-            draw_sign(p, Pos2::new(x, r.bottom() - r.height() * 0.1), (r.height() * 0.11).clamp(5.0, 12.0), s.kind, if here { Color32::from_rgb(255, 170, 40) } else { ink });
+            draw_sign(p, Pos2::new(x, r.bottom() - r.height() * 0.1), sign_size(v, r), s.kind, if here { Color32::from_rgb(255, 170, 40) } else { ink });
         }
         if v.doc.open_line(l.track) == Some(idx) {
             // Fin à tirer : estompée, car elle n'est pas encore posée.
             let mut ghost = p.clone();
             ghost.multiply_opacity(0.55);
-            draw_sign(&ghost, Pos2::new(open_end(p, g, v.doc, idx), r.bottom() - r.height() * 0.1), (r.height() * 0.11).clamp(5.0, 12.0), SignKind::OutOpen, ink);
+            draw_sign(&ghost, Pos2::new(open_end(p, g, v.doc, idx), r.bottom() - r.height() * 0.1), sign_size(v, r), SignKind::OutOpen, ink);
         }
     }
 }
@@ -399,15 +401,23 @@ fn stretch(galley: &Arc<Galley>, k: f32) -> Arc<Galley> {
     Arc::new(g)
 }
 
+fn sign_size(v: &View, r: Rect) -> f32 {
+    (r.height() * 0.11).clamp(5.0, 12.0) * if v.bold { 1.33 } else { 1.0 }
+}
+
 pub fn draw_sign(p: &egui::Painter, c: Pos2, s: f32, kind: SignKind, ink: Color32) {
     use SignKind::*;
     let at = |x: f32, y: f32| c + Vec2::new(x * s, y * s);
     let poly = |pts: Vec<Pos2>, col| Shape::convex_polygon(pts, col, Stroke::NONE);
     let st = Stroke::new((s * 0.35).max(1.5), ink);
+    // Une fin porte une barre d'arrêt au pied de la flèche : elle se distingue d'un début sans les couleurs.
     let arrow = |up: bool, col: Color32| {
         let d = if up { 1.0 } else { -1.0 };
         p.add(poly(vec![at(0.0, -1.0 * d), at(0.9, 0.1 * d), at(-0.9, 0.1 * d)], col));
         p.add(poly(vec![at(-0.35, 0.0), at(0.35, 0.0), at(0.35, 1.0 * d), at(-0.35, 1.0 * d)], col));
+        if kind.is_out() {
+            p.add(poly(vec![at(-0.95, 0.82 * d), at(0.95, 0.82 * d), at(0.95, 1.18 * d), at(-0.95, 1.18 * d)], col));
+        }
     };
     match kind {
         InOpen => arrow(true, Color32::from_rgb(40, 190, 70)),

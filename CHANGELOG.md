@@ -1,3 +1,11 @@
+Rythmeo 0.11.0
+
+- Nouveau logo ; les fichiers .detx ont leur propre icône.
+- La barre du bas passe de VO à VI d'un clic ; sans fichier VI, le bouton VI est grisé.
+- Le volume se règle aussi dans la barre du bas.
+- Les signes de fin portent une barre d'arrêt : on les distingue des débuts sans les couleurs.
+- Préférences : taille de l'interface (100 à 200 %), contraste renforcé, et rouvrir le dernier projet au lancement.
+
 Rythmeo 0.10.0
 
 - Édition > Proposer des phrases depuis le son : les passages où l'on parle deviennent des phrases vides, à cocher avant de les ajouter. Seul le volume compte : une musique forte peut gêner ; la voix séparée par DDD donne le meilleur résultat.

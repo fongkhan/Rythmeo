@@ -127,6 +127,11 @@ pub struct App {
     pub heard: crate::ddd::Heard,
 }
 
+/// Fichier à ouvrir au lancement : celui qu'on donne, sinon le dernier projet si on l'a demandé et qu'il existe encore.
+pub fn start_file(file: Option<PathBuf>, s: &Settings) -> Option<PathBuf> {
+    file.or_else(|| s.recent.first().filter(|p| s.reopen_last && p.is_file()).cloned())
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext, file: Option<PathBuf>) -> Self {
         let settings = Settings::load();
@@ -189,7 +194,7 @@ impl App {
             down: HashSet::new(),
             hold: None,
             last_role: None,
-            pending: file.map(|f| (0, f)),
+            pending: start_file(file, &settings).map(|f| (0, f)),
             ffmpeg: None,
             fps_count: std::env::var_os("RYTHMEO_FPS").map(|_| (Instant::now(), 0, 0)),
             quitting: false,
@@ -1227,10 +1232,7 @@ impl App {
                 }
             }
             Volume(d) => {
-                self.settings.volume = ((self.settings.volume + d).clamp(0.0, 1.0) * 10.0).round() / 10.0;
-                self.settings.save();
-                self.muted = false;
-                self.apply_volume();
+                self.set_volume(self.settings.volume + d);
                 self.say(format!("Volume {} %", (self.settings.volume * 100.0).round()));
             }
             Mute => {
@@ -1277,6 +1279,14 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Volume par pas de 10 %, gardé dans les réglages.
+    pub fn set_volume(&mut self, v: f32) {
+        self.settings.volume = (v.clamp(0.0, 1.0) * 10.0).round() / 10.0;
+        self.settings.save();
+        self.muted = false;
+        self.apply_volume();
     }
 
     fn apply_volume(&self) {
@@ -1488,6 +1498,9 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         ctx.set_visuals(if self.settings.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
+        if ctx.zoom_factor() != self.settings.ui_scale {
+            ctx.set_zoom_factor(self.settings.ui_scale.clamp(1.0, 2.0));
+        }
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             if self.confirm_discard() {
                 self.quitting = true;

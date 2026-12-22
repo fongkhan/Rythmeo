@@ -74,10 +74,11 @@ DDD garde un envoi prêt 6 h, un résultat 72 h, une vidéo tant qu'elle reste d
 
 ## Nouveautés de cette version
 
-- Phrases proposées depuis le son : les passages parlés deviennent des phrases vides à cocher
-- Les prises suivent leur phrase quand on la déplace
-- Signe de fin à tirer au bout d'une phrase en cours, pour étirer son texte
-- Phrases et signes à glisser même pendant la saisie
+- VO ou VI d'un clic, et volume, dans la barre du bas
+- Signes de fin reconnaissables sans les couleurs
+- Taille de l'interface réglable de 100 à 200 %, et contraste renforcé
+- Réouverture du dernier projet au lancement
+- Nouveau logo, et une icône pour les fichiers .detx
 
 ## Légendes des captures
 

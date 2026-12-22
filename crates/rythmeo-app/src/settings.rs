@@ -14,6 +14,12 @@ pub struct Settings {
     /// Retard du son ajouté à celui qu'annonce la carte son.
     pub audio_latency_ms: u32,
     pub dark: bool,
+    /// Agrandissement de toute l'interface, de 1 à 2.
+    pub ui_scale: f32,
+    /// Traits plus épais sur la bande, aucun rôle estompé.
+    pub contrast: bool,
+    /// Au lancement sans fichier, rouvrir le projet le plus récent.
+    pub reopen_last: bool,
     pub zoom: f32,
     pub volume: f32,
     pub high_quality: bool,
@@ -82,6 +88,9 @@ impl Default for Settings {
             control_screen_at_start: false,
             main_delay_ms: 0,
             dark: true,
+            ui_scale: 1.0,
+            contrast: false,
+            reopen_last: false,
             zoom: 6.0,
             volume: 1.0,
             high_quality: false,

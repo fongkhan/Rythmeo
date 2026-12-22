@@ -2211,6 +2211,86 @@ fn an_unfinished_line_is_stretched_by_its_end_handle() {
     assert_eq!(h.state().doc.lines[i].out(), Some(t0 + 95));
 }
 
+/// La barre du bas change VO et VI d'un clic, et ne propose la VI que s'il y en a une.
+#[test]
+fn the_bar_switches_vo_and_vi() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    h.get_by_label("VI").click();
+    h.run_steps(3);
+    assert!(!h.state().vi, "sans fichier VI, rien ne change");
+    h.state_mut().audio_file = Some(dir().join("vi.wav"));
+    h.run_steps(3);
+    h.get_by_label("VI").click();
+    h.run_steps(3);
+    assert!(h.state().vi);
+    h.get_by_label("VO").click();
+    h.run_steps(3);
+    assert!(!h.state().vi);
+}
+
+/// Le volume se règle dans la barre, et suit Ctrl + +/−.
+#[test]
+fn the_bar_shows_and_sets_the_volume() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    h.state_mut().settings.volume = 1.0;
+    h.state_mut().run(Cmd::Volume(-0.3), &ctx);
+    h.run();
+    assert_eq!(h.get_by_label("Volume").numeric_value(), Some(70.0));
+    // Un clic au début du curseur baisse le son.
+    let r = h.get_by_label("Volume").raw_bounds().unwrap();
+    let at = eframe::egui::Pos2::new(r.x0 as f32 + 2.0, ((r.y0 + r.y1) / 2.0) as f32);
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerMoved(at));
+        h.input_mut().events.push(Event::PointerButton { pos: at, button: eframe::egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run();
+    }
+    assert!(h.state().settings.volume < 0.2, "{}", h.state().settings.volume);
+}
+
+/// Taille de l'interface : tout s'agrandit, sans toucher aux raccourcis du volume.
+#[test]
+fn the_interface_can_be_enlarged() {
+    let mut h = harness(None);
+    h.state_mut().settings.ui_scale = 1.5;
+    h.run();
+    assert_eq!(h.ctx.zoom_factor(), 1.5);
+    if std::env::var_os("RYTHMEO_SHOTS").is_some() {
+        let t0 = dubbing(&mut h);
+        h.state_mut().rec.panel = false;
+        h.state_mut().audio_file = Some(dir().join("vi.wav"));
+        h.state_mut().goto(t0 + 60);
+        for (scale, contrast, name) in [(1.0, false, "bande-normale"), (1.25, true, "bande-contraste")] {
+            h.state_mut().settings.ui_scale = scale;
+            h.state_mut().settings.contrast = contrast;
+            h.run_steps(3);
+            shot(&mut h, name);
+        }
+    }
+    h.state_mut().settings.ui_scale = 1.0;
+    h.run();
+    assert_eq!(h.ctx.zoom_factor(), 1.0);
+}
+
+/// Rouvrir le dernier projet : seulement si on le demande, sans fichier donné, et s'il existe encore.
+#[test]
+fn the_last_project_reopens_when_asked() {
+    use crate::app::start_file;
+    let d = dir().join("dernier.detx");
+    std::fs::write(&d, "x").unwrap();
+    let mut s = crate::settings::Settings::default();
+    s.recent = vec![d.clone()];
+    assert_eq!(start_file(None, &s), None, "décochée au départ");
+    s.reopen_last = true;
+    assert_eq!(start_file(None, &s), Some(d.clone()));
+    let other = PathBuf::from("autre.detx");
+    assert_eq!(start_file(Some(other.clone()), &s), Some(other), "le fichier ouvert d'un double-clic d'abord");
+    std::fs::remove_file(&d).unwrap();
+    assert_eq!(start_file(None, &s), None, "fichier disparu");
+}
+
 #[test]
 fn undo_during_a_line_drag_ends_the_drag_first() {
     use crate::rythmo::Action::*;

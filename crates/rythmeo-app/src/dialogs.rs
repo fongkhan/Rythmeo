@@ -956,6 +956,12 @@ impl App {
                     ui.radio_value(&mut s.dark, true, "Sombre");
                     ui.radio_value(&mut s.dark, false, "Claire");
                 });
+                ui.horizontal(|ui| {
+                    ui.label("Taille de l'interface :");
+                    ui.add(egui::Slider::new(&mut s.ui_scale, 1.0..=2.0).step_by(0.1).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)));
+                });
+                ui.checkbox(&mut s.contrast, "Contraste renforcé : traits plus épais, signes plus grands, aucun rôle estompé");
+                ui.checkbox(&mut s.reopen_last, "Rouvrir le dernier projet au lancement");
                 ui.add_space(6.0);
                 ui.strong("Sauvegarde automatique");
                 ui.checkbox(&mut s.autosave, "Activer la sauvegarde automatique");

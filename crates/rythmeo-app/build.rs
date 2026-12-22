@@ -9,12 +9,15 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let path = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("rythmeo.ico");
-    std::fs::write(&path, ico(&[16, 32, 48, 64])).unwrap();
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let (path, detx) = (out.join("rythmeo.ico"), out.join("detx.ico"));
+    std::fs::write(&path, ico(icon::pixels)).unwrap();
+    std::fs::write(&detx, ico(icon::document)).unwrap();
     #[cfg(windows)]
     {
         let mut r = winresource::WindowsResource::new();
-        r.set_icon(path.to_str().unwrap()).set("ProductName", "Rythmeo").set("FileDescription", "Rythmeo")
+        // 2 : l'icône des documents, que désigne association.rs.
+        r.set_icon(path.to_str().unwrap()).set_icon_with_id(detx.to_str().unwrap(), "2").set("ProductName", "Rythmeo").set("FileDescription", "Rythmeo")
             .set("CompanyName", "Projet Rythmeo").set("LegalCopyright", "Logiciel libre, GNU GPL version 3")
             .set("OriginalFilename", "rythmeo.exe").set("InternalName", "rythmeo");
         if let Err(e) = r.compile() {
@@ -25,11 +28,12 @@ fn main() {
 }
 
 /// Fichier ICO contenant des images BGRA 32 bits.
-fn ico(sizes: &[usize]) -> Vec<u8> {
+fn ico(draw: fn(usize) -> Vec<u8>) -> Vec<u8> {
+    let sizes = [16, 20, 24, 32, 40, 48, 64, 256];
     let mut head = vec![0, 0, 1, 0, sizes.len() as u8, 0];
     let mut body = Vec::new();
-    for &n in sizes {
-        let rgba = icon::pixels(n);
+    for n in sizes {
+        let rgba = draw(n);
         let mask = n.div_ceil(32) * 4 * n;
         let len = 40 + rgba.len() + mask;
         head.extend([n as u8, n as u8, 0, 0, 1, 0, 32, 0]);

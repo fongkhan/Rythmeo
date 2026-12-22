@@ -1,0 +1,127 @@
+/* Hallmark · theme: celui de Rythmeo (couleurs et police de l'application) · signature: une bande qui défile et une réplique à étirer */
+@font-face { font-family: "Ubuntu Light"; src: url("ubuntu-light-derivative-rythmeo.woff") format("woff"); font-weight: 300; font-display: swap; }
+:root {
+  --papier: #eceff3; --papier-2: #dfe4ea; --encre: #1c2028; --encre-2: #4a5362; --filet: #bcc4cf;
+  --nuit: #22252b; --piste: #282c33; --clair: #eceff3; --clair-2: #b5bdc9;
+  --rouge: #c92a20; --rouge-2: #a51f17; --synchro: #e63c32;
+  --zoe: #ea7a94; --gardien: #6a9fe0; --malo: #58b077; --entree: #28be46; --boucle: #4682ff; --plan: #d5dae1;
+  --titre: "Ubuntu Light", "Segoe UI", system-ui, sans-serif;
+  --texte: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", sans-serif;
+  --marge: clamp(1.25rem, 4vw, 3rem);
+  --bord: max(var(--marge), calc((100% - 80rem) / 2));
+  --colonne: 18rem;
+  --barre: calc(var(--bord) + var(--colonne));
+  --vide: clamp(4.5rem, 10vw, 8rem);
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { overflow-x: clip; }
+html { scroll-behavior: smooth; scroll-padding-top: 2rem; -webkit-text-size-adjust: 100%; }
+body { margin: 0; position: relative; background: var(--papier); color: var(--encre); font: 400 1.0625rem/1.6 var(--texte); }
+/* La barre de synchro traverse toute la page. */
+body::before { content: ""; position: absolute; top: 0; bottom: 0; left: var(--barre); width: 3px; margin-left: -1.5px; background: var(--synchro); }
+h1, h2, h3 { font-family: var(--titre); font-weight: 300; overflow-wrap: break-word; min-width: 0; text-wrap: balance; }
+h1 { margin: 0; font-size: clamp(2.5rem, 6.4vw, 5.25rem); line-height: 1.02; letter-spacing: -0.025em; }
+h2 { margin: 0; font-size: clamp(1.9rem, 3vw, 2.6rem); line-height: 1.12; letter-spacing: -0.015em; }
+h3 { margin: 2.5rem 0 0; font-size: 1.4rem; line-height: 1.25; }
+p { margin: 1rem 0 0; max-width: 62ch; text-wrap: pretty; }
+a { color: inherit; text-underline-offset: 0.2em; text-decoration-thickness: 1px; }
+a:hover { color: var(--rouge); }
+:focus-visible { outline: 3px solid var(--boucle); outline-offset: 3px; }
+img { display: block; max-width: 100%; height: auto; }
+.cadre { padding-inline: var(--bord); }
+.droite { margin-left: var(--colonne); padding-left: calc(var(--bord) + 2.5rem); }
+.cadre > .droite { padding-left: 2.5rem; }
+.saut { position: absolute; left: 1rem; top: -6rem; z-index: 3; padding: 0.75rem 1rem; background: var(--encre); color: var(--clair); }
+.saut:focus { top: 1rem; color: var(--clair); }
+
+.tete { position: relative; display: flex; align-items: center; min-height: 6rem; }
+.tete .nom { width: var(--colonne); flex: none; }
+.tete .nom img { width: auto; height: 3.75rem; }
+.tete nav { display: flex; flex-wrap: wrap; gap: 0 1.75rem; padding-left: 2.5rem; }
+.tete nav a { display: inline-flex; align-items: center; min-height: 44px; text-decoration: none; font-size: 1rem; }
+.tete nav a:hover { text-decoration: underline; }
+
+.ouverture > .cadre { padding-block: clamp(2.5rem, 7vh, 5rem) clamp(2.5rem, 7vh, 4.5rem); }
+h1 { max-width: 12ch; }
+.chapo { margin-top: 1.5rem; font-size: 1.25rem; color: var(--encre-2); }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1.75rem; margin-top: 2rem; }
+.bouton { display: inline-flex; align-items: center; min-height: 52px; padding: 0 1.6rem; border-radius: 4px; background: var(--rouge); color: var(--clair); font-weight: 600; text-decoration: none; white-space: nowrap; transition: background-color 150ms ease-out; }
+.bouton:hover { background: var(--rouge-2); color: var(--clair); }
+.bouton:active { transform: translateY(1px); }
+.lien { display: inline-flex; align-items: center; min-height: 44px; }
+
+.bande { position: relative; }
+.bande-vue { overflow: hidden; height: 228px; background: var(--nuit); color: var(--clair); }
+.bande::after { content: ""; position: absolute; inset: 0 auto 0 var(--barre); width: 3px; margin-left: -1.5px; background: var(--synchro); }
+.bande-film { display: block; max-width: none; animation: defiler 20s linear infinite; animation-play-state: paused; }
+.defile .bande-film { animation-play-state: running; }
+@keyframes defiler { to { transform: translateX(-50%); } }
+.bande text { font-family: var(--titre); font-weight: 300; }
+.bande .role { font-size: 13px; } .bande .dit { font-size: 33px; }
+.z { fill: var(--zoe); } .g { fill: var(--gardien); } .m { fill: var(--malo); }
+.in { fill: var(--entree); } .out { fill: var(--synchro); }
+.plan { stroke: var(--plan); stroke-width: 1.5; stroke-dasharray: 6 5; } .boucle { stroke: var(--boucle); stroke-width: 3; }
+.pause { position: absolute; right: var(--marge); bottom: calc(100% + 0.75rem); min-height: 44px; padding: 0 1.1rem; border: 1px solid var(--encre-2); border-radius: 4px; background: var(--papier); color: var(--encre); font: 400 1rem var(--texte); cursor: pointer; }
+.pause:hover { background: var(--papier-2); }
+html:not(.js) .pause { display: none; }
+
+main > section:not(.ouverture) { padding-block: var(--vide) 0; }
+.ecran { position: relative; width: 100%; margin-top: 2.5rem; border-radius: 6px; }
+.deux { display: grid; grid-template-columns: var(--colonne) minmax(0, 1fr); }
+.deux > h2 { padding-right: 1.75rem; }
+.deux > :not(h2) { padding-left: 2.5rem; }
+.deux > p, .deux > div > p:first-child { margin-top: 0.35rem; }
+
+.essai { max-width: 44rem; margin-block: 2rem; padding: 1rem 1.25rem 0.75rem; border-radius: 6px; background: var(--nuit); color: var(--gardien); font-family: var(--titre); font-weight: 300; }
+.essai-role { display: block; padding-left: 0; font-size: 0.95rem; }
+.essai-piste { display: block; overflow: hidden; font-size: clamp(1.6rem, 4vw, 2.6rem); line-height: 1.3; white-space: nowrap; }
+.essai-texte { display: inline-block; transform-origin: 0 50%; }
+.essai input { display: block; width: 100%; height: 44px; margin: 0; background: transparent; appearance: none; cursor: ew-resize; }
+.essai input::-webkit-slider-runnable-track { height: 44px; }
+.essai input::-webkit-slider-thumb { appearance: none; width: 28px; height: 44px; border: 0; border-radius: 0; background: var(--synchro); clip-path: polygon(50% 6%, 100% 50%, 70% 50%, 70% 92%, 30% 92%, 30% 50%, 0 50%); }
+.essai input::-moz-range-track { height: 44px; background: transparent; }
+.essai input::-moz-range-thumb { width: 28px; height: 44px; border: 0; border-radius: 0; background: var(--synchro); clip-path: polygon(50% 6%, 100% 50%, 70% 50%, 70% 92%, 30% 92%, 30% 50%, 0 50%); }
+html:not(.js) .essai input { display: none; }
+
+main > .voix { margin-top: var(--vide); padding-block: var(--vide) !important; background: var(--nuit); color: var(--clair); }
+.voix { position: relative; }
+.voix::before { content: ""; position: absolute; inset: 0 auto 0 var(--barre); width: 3px; margin-left: -1.5px; background: var(--synchro); }
+.voix .cadre { position: relative; }
+
+.liste { margin: 0; }
+.liste div { display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: 0.25rem 1.5rem; padding-block: 1.1rem; border-bottom: 1px solid var(--filet); }
+.liste div:first-child { padding-top: 0.35rem; } .liste div:last-child { border-bottom: 0; }
+.liste dt { font-family: var(--titre); font-weight: 300; font-size: 1.4rem; line-height: 1.3; }
+.liste dd { margin: 0; color: var(--encre-2); }
+
+.fichiers { list-style: none; margin: 0; padding: 0; }
+.fichiers a { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.1rem 1.5rem; padding: 1.2rem 1.25rem; border-bottom: 1px solid var(--filet); text-decoration: none; transition: background-color 150ms ease-out; }
+.fichiers li:first-child a { background: var(--papier-2); }
+.fichiers a:hover { background: var(--encre); color: var(--clair); } .fichiers a:hover span { color: var(--clair-2); }
+.fichiers b { font-family: var(--titre); font-weight: 300; font-size: 1.6rem; line-height: 1.3; }
+.fichiers span { color: var(--encre-2); }
+
+.pied { margin-top: var(--vide); padding-block: 3.5rem; border-top: 1px solid var(--filet); font-size: 1rem; }
+.pied p:first-child { margin-top: 0; }
+.pied h2 { margin-top: 2.5rem; font-size: 1.4rem; }
+
+@media (max-width: 60rem) {
+  :root { --colonne: 0rem; }
+  /* Sur un écran étroit, la barre longe le texte à gauche. */
+  body::before, .voix::before, .bande::after { left: calc(var(--marge) / 2); }
+  .droite, .cadre > .droite { margin-left: 0; padding-left: var(--bord); }
+  .cadre > .droite { padding-left: 0; }
+  .tete { flex-wrap: wrap; padding-block: 0.75rem 0; }
+  .tete .nom { width: 100%; } .tete nav { padding-left: 0; gap: 0 1.25rem; }
+  .deux { grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
+  .deux > :not(h2) { padding-left: 0; } .deux > h2 { padding-right: 0; }
+}
+@media (max-width: 34rem) {
+  .liste div { grid-template-columns: minmax(0, 1fr); }
+  .fichiers a { padding-inline: 0.75rem; }
+  .bouton { white-space: normal; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .bouton, .fichiers a { transition: none; }
+}
