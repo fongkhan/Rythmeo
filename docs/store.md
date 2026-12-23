@@ -67,18 +67,22 @@ DDD garde un envoi prêt 6 h, un résultat 72 h, une vidéo tant qu'elle reste d
 - Import de sous-titres SRT, ASS, SSA et VTT
 - Écran comédien en plein écran sur un second moniteur
 - Partage de la bande avec des tablettes du réseau local
-- Enregistrement des voix : prises, calage, contrôle du son, export en WAV et maquette vidéo
+- Enregistrement des voix : prises, calage, contrôle du son, export en WAV et vidéo doublée, avec ou sans la bande
+- Export de sous-titres SRT et ASS, de scripts par rôle et de tableaux pour tableur
 - Liaison facultative avec DDD : envoi de la détection, séparation voix et fond, transcription, analyse des prises
 - Statistiques par rôle : lignage, boucles, temps de parole
 - Vérification du travail et sauvegardes automatiques
 
 ## Nouveautés de cette version
 
-- VO ou VI d'un clic, et volume, dans la barre du bas
-- Signes de fin reconnaissables sans les couleurs
-- Taille de l'interface réglable de 100 à 200 %, et contraste renforcé
-- Réouverture du dernier projet au lancement
-- Nouveau logo, et une icône pour les fichiers .detx
+- Export de la vidéo complet : doublage, son d'origine, voix seules, sous-titres, bande rythmo, format vertical ou carré
+- Voix libre : enregistrer sans phrase, à partir de la tête de lecture
+- Texte de la bande à la souris, plusieurs phrases modifiées à la fois, phrases scindées et réunies
+- Style de la bande : fond, barre de lecture et quatre styles tout faits
+- Correcteur d'orthographe et lecture à voix haute de l'ordinateur
+- Répétition, réécoute des prises, texte VO et note pour chaque phrase
+- Suivi d'un timecode LTC ou MTC, et d'un nouveau montage
+- Accueil, vue d'ensemble du film et barre de signes
 
 ## Légendes des captures
 

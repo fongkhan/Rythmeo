@@ -2,7 +2,7 @@
 
 use crate::model::*;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Cue {
     /// Secondes depuis le début de la vidéo.
     pub start: f64,
@@ -10,6 +10,10 @@ pub struct Cue {
     pub text: String,
     /// Personnage, s'il est indiqué (champ « Name » de l'ASS, balise <v> du VTT).
     pub role: Option<String>,
+    /// Seul le TTAL les donne : texte original, note, et vrai pour une voix off.
+    pub vo: String,
+    pub note: String,
+    pub off: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +35,9 @@ pub struct Report {
 
 /// Reconnaît le format d'après le contenu, pas d'après l'extension.
 pub fn parse(text: &str) -> Vec<Cue> {
+    if text.trim_start_matches('\u{feff}').trim_start().starts_with('{') {
+        return crate::ttal::parse(text).unwrap_or_default();
+    }
     let text = text.trim_start_matches('\u{feff}');
     let ass = text.lines().any(|l| {
         let l = l.trim().to_ascii_lowercase();
@@ -85,7 +92,7 @@ fn parse_srt(text: &str) -> Vec<Cue> {
             Some(if *note { "" } else { l })
         }).collect();
         let raw = body.join(" ");
-        Cue { start: *start, end: *end, role: voice(&raw), text: clean(&entities(&strip_tags(&raw))) }
+        Cue { start: *start, end: *end, role: voice(&raw), text: clean(&entities(&strip_tags(&raw))), ..Default::default() }
     }).collect()
 }
 
@@ -103,7 +110,7 @@ fn strip_tags(s: &str) -> String {
     while let Some(i) = rest.find(['<', '{']) {
         o.push_str(&rest[..i]);
         let tail = &rest[i..];
-        let (close, next) = if tail.starts_with('<') { ('>', &tail[1..]) } else { ('}', &tail[1..]) };
+        let (close, next) = (if tail.starts_with('<') { '>' } else { '}' }, &tail[1..]);
         let tag = if close == '>' {
             next.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c.is_ascii_digit())
         } else {
@@ -147,7 +154,7 @@ fn parse_ass(text: &str) -> Vec<Cue> {
             }
             let role = get(&["name", "actor"]).map(clean).filter(|n| !n.is_empty());
             let t = strip_tags(raw).replace("\\N", " ").replace("\\n", " ").replace("\\h", " ");
-            out.push(Cue { start, end, role, text: clean(&t) });
+            out.push(Cue { start, end, role, text: clean(&t), ..Default::default() });
         }
     }
     out
@@ -185,7 +192,7 @@ impl Document {
         let frame = |s: f64| base + (s * rate.real_fps()).round() as i64;
         for c in cues {
             let text = if opt.strip_sdh { without_sdh(&c.text) } else { c.text.clone() };
-            if text.is_empty() {
+            if text.is_empty() && c.vo.is_empty() {
                 continue;
             }
             let (start, end) = (frame(c.start), frame(c.end).max(frame(c.start) + 1));
@@ -214,6 +221,9 @@ impl Document {
                     Sign { frame: start, kind: SignKind::InOpen, anchor: Some(0) },
                     Sign { frame: end, kind: SignKind::OutOpen, anchor: Some(n) },
                 ],
+                vo: c.vo.clone(),
+                note: c.note.clone(),
+                off: c.off,
                 ..Default::default()
             };
             if (0..TRACKS).any(|t| self.paste_line(&line, t, start).is_ok()) {
@@ -227,12 +237,49 @@ impl Document {
     }
 }
 
+impl Document {
+    /// Range chaque sous-titre dans le texte VO de la phrase qu'il recouvre le plus. Renvoie (rangés, sans phrase).
+    pub fn import_vo(&mut self, cues: &[Cue], opt: Options) -> (usize, usize) {
+        let base = self.header.timestamp + opt.offset;
+        let fps = self.rate.real_fps();
+        let mut found: Vec<(usize, String)> = Vec::new();
+        let mut lost = 0;
+        for c in cues {
+            let text = if opt.strip_sdh { without_sdh(&c.text) } else { c.text.clone() };
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if text.is_empty() {
+                continue;
+            }
+            let (a, b) = (base as f64 + c.start * fps, base as f64 + c.end * fps);
+            let shared = |l: &Line| b.min(l.last_frame() as f64) - a.max(l.start() as f64);
+            let best = (0..self.lines.len()).max_by(|&i, &j| shared(&self.lines[i]).total_cmp(&shared(&self.lines[j])));
+            // Un cinquième de seconde en commun, au moins : un simple contact ne compte pas.
+            match best.filter(|&i| shared(&self.lines[i]) >= fps / 5.0) {
+                Some(i) => found.push((i, text)),
+                None => lost += 1,
+            }
+        }
+        for (i, _) in &found {
+            self.lines[*i].vo.clear();
+        }
+        let n = found.len();
+        for (i, t) in found {
+            let vo = &mut self.lines[i].vo;
+            if !vo.is_empty() {
+                vo.push(' ');
+            }
+            vo.push_str(&t);
+        }
+        (n, lost)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn cue(start: f64, end: f64, text: &str) -> Cue {
-        Cue { start, end, text: text.into(), role: None }
+        Cue { start, end, text: text.into(), ..Default::default() }
     }
     const ALL: Options = Options { offset: 0, roles: true, strip_sdh: false };
 
@@ -308,5 +355,29 @@ mod tests {
         for s in ["<", "{", "<v", "<v >", "{\\", "00:00:01,0 --> 00:00:02,0\n<v é>é", "[Events]\nDialogue: ,", "[Events]\nDialogue: 0,0:0:1,0:0:2,é", "1e999:0 --> 0:0"] {
             let _ = parse(s);
         }
+    }
+
+    #[test]
+    fn original_text_goes_to_the_lines_it_covers() {
+        let mut d = Document::new();
+        for (a, b) in [(25, 50), (100, 150)] {
+            let i = d.add_sign(0, a, SignKind::InOpen).unwrap();
+            d.add_sign(0, b, SignKind::OutOpen).unwrap();
+            d.lines[i].text = "x".into();
+        }
+        d.lines[0].vo = "ancien".into();
+        let opt = Options { offset: 0, roles: false, strip_sdh: false };
+        let cues = [cue(1.1, 1.9, "Hello\nyou"), cue(4.0, 5.0, "First."), cue(5.0, 6.0, "Second."), cue(6.05, 7.0, "Nobody")];
+        assert_eq!(d.import_vo(&cues, opt), (3, 1));
+        assert_eq!([&d.lines[0].vo, &d.lines[1].vo], ["Hello you", "First. Second."]);
+        // Gardés dans le fichier, avec les notes, et retirés de ce qui part vers DDD.
+        d.lines[1].note = "À \"revoir\"\navec <Zoé>".into();
+        let text = crate::detx::store(&d, "x");
+        assert_eq!(crate::detx::load(&text, None).unwrap(), d);
+        assert!(d.to_send().lines.iter().all(|l| l.vo.is_empty() && l.note.is_empty()));
+        for l in &mut d.lines {
+            (l.vo, l.note) = Default::default();
+        }
+        assert!(!crate::detx::store(&d, "x").contains("rythmeo:"), "rien d'ajouté sans note ni VO");
     }
 }

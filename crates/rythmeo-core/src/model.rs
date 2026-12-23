@@ -131,6 +131,9 @@ pub struct Line {
     /// Toujours triés par image.
     pub signs: Vec<Sign>,
     pub ddd: Option<LineExt>,
+    /// Remarque de travail et texte de la version originale : propres à Rythmeo, jamais envoyés à DDD.
+    pub note: String,
+    pub vo: String,
 }
 
 impl Line {
@@ -308,6 +311,8 @@ impl Document {
         d.header.audio.clear();
         for l in &mut d.lines {
             l.ddd = l.ddd.take().map(|x| LineExt { tmp: x.tmp, ..Default::default() });
+            l.note.clear();
+            l.vo.clear();
         }
         d
     }

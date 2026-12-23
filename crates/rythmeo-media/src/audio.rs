@@ -44,6 +44,10 @@ struct Shared {
     asked: AtomicU64,
 }
 
+/// Nom de la sortie muette des essais.
+#[doc(hidden)]
+pub const DEAF: &str = "Sortie muette des essais";
+
 /// Une sortie vivante demande du son en continu, même à l'arrêt ; au-delà de ce silence, elle est perdue.
 const LOST: Duration = Duration::from_millis(1000);
 
@@ -68,15 +72,37 @@ pub struct AudioOut {
     _stream: cpal::Stream,
 }
 
+/// Sorties branchées.
+pub fn outputs() -> Vec<String> {
+    keep_audio_system();
+    cpal::default_host().output_devices().map(|d| d.filter_map(|d| d.name().ok()).collect()).unwrap_or_default()
+}
+
+fn output(wanted: Option<&str>) -> Option<cpal::Device> {
+    let host = cpal::default_host();
+    // Les essais peuvent jouer ailleurs que dans la sortie de l'ordinateur.
+    #[cfg(debug_assertions)]
+    let test = std::env::var("RYTHMEO_SORTIE").ok();
+    #[cfg(debug_assertions)]
+    let wanted = wanted.or(test.as_deref());
+    wanted.and_then(|n| host.output_devices().ok()?.find(|d| d.name().is_ok_and(|x| x == n))).or_else(|| host.default_output_device())
+}
+
 impl AudioOut {
     pub fn new() -> Result<Self, String> {
+        Self::open(None)
+    }
+
+    /// Ouvre la sortie `wanted`, ou celle de l'ordinateur si elle n'est pas choisie ou pas branchée.
+    pub fn open(wanted: Option<&str>) -> Result<Self, String> {
         keep_audio_system();
-        let dev = cpal::default_host().default_output_device().ok_or("Aucune sortie audio.")?;
+        let dev = output(wanted).ok_or("Aucune sortie audio.")?;
         let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
         let (sample_rate, channels) = (cfg.sample_rate().0, cfg.channels() as usize);
         let device = dev.name().unwrap_or_default();
         let shared = Arc::new(Shared::new(sample_rate));
-        let s2 = shared.clone();
+        // Pour les essais : une sortie ouverte qui ne demande jamais de son.
+        let s2 = if cfg!(debug_assertions) && wanted == Some(DEAF) { Arc::new(Shared::new(sample_rate)) } else { shared.clone() };
         use cpal::SampleFormat as F;
         let c = cfg.config();
         let stream = match cfg.sample_format() {
@@ -97,15 +123,25 @@ impl AudioOut {
         self.shared.lost(self.shared.opened.elapsed())
     }
 
+    /// Vrai si la carte son s'est tue presque dès l'ouverture, sans signaler d'erreur : la rouvrir n'y changera rien.
+    pub fn stalled(&self) -> bool {
+        self.lost() && !self.shared.broken.load(Relaxed) && self.shared.asked.load(Relaxed) < LOST.as_millis() as u64
+    }
+
+    /// Nom de la sortie ouverte.
+    pub fn device(&self) -> &str {
+        &self.device
+    }
+
     /// Fait comme si la carte son s'était arrêtée, pour les essais.
     #[doc(hidden)]
     pub fn simulate_loss(&self) {
         self.shared.broken.store(true, Relaxed);
     }
 
-    /// Vrai si la sortie par défaut de l'ordinateur n'est plus celle-ci.
-    pub fn moved(&self) -> bool {
-        cpal::default_host().default_output_device().and_then(|d| d.name().ok()).is_some_and(|n| n != self.device)
+    /// Vrai si la sortie à utiliser n'est plus celle-ci.
+    pub fn moved(&self, wanted: Option<&str>) -> bool {
+        output(wanted).and_then(|d| d.name().ok()).is_some_and(|n| n != self.device)
     }
 
     pub fn set_volume(&self, v: f32) {
@@ -166,7 +202,7 @@ impl AudioOut {
                     // Son plus court que le film : la lecture continue en silence.
                     out = None;
                 }
-                for (f, b) in frames[quiet..].iter_mut().zip(room[..got].chunks_exact(8)) {
+                for (f, b) in frames[quiet..].iter_mut().zip(room[..got].as_chunks::<8>().0) {
                     let at = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
                     *f = [at(0), at(4)];
                 }

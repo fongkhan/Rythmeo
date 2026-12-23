@@ -1,3 +1,60 @@
+Rythmeo 0.12.0
+
+- Exporter la vidéo (Fichier > Exporter > Vidéo) remplace la maquette. Au choix : piste de doublage avec le volume du film sous les voix, son d'origine, voix seules ; sous-titres de la bande à activer dans le lecteur, dans l'image ou en fichier SRT ; bande rythmo qui défile sous l'image ou dessus ; timecode dans l'image ; taille, qualité ou ProRes ; tout le film, une boucle ou un passage. Format vertical 9:16 ou carré, décompte avant le film, et aperçu de l'image dans la boîte.
+- Style de la bande (Préférences > Bande rythmo) : couleur du fond, couleur, épaisseur et place de la barre de lecture, avec quatre styles tout faits. Il vaut aussi pour l'écran comédien et la vidéo exportée.
+- Scinder une phrase à la tête de lecture, ou au curseur pendant la saisie (Ctrl + Maj + K), et la réunir avec la suivante (Ctrl + Alt + K).
+- Script : un fichier par rôle en une fois. Croisillé pour tableur. Sous-titres ASS à la couleur des rôles.
+- Un export en cours se voit et s'annule depuis la barre du bas.
+- L'écran comédien suit l'apparence claire ou sombre, et les phrases des autres rôles y restent lisibles.
+- Un retour à la ligne se montre par « ¶ » sur la bande, au lieu d'un carré ; l'écran comédien n'en montre rien.
+- Quand le suivi d'un timecode n'accroche pas, SYNCHRO dit si l'entrée est muette ou si le son reçu n'est pas du LTC.
+- Voix libre : enregistrer sans phrase ni boucle, à partir de la tête de lecture et jusqu'à ce qu'on arrête (Voix > Enregistrer une voix libre, ou « librement » dans le panneau Voix). Un rôle peut lui être donné.
+- Le texte de la bande se travaille à la souris : clic pour placer le curseur, glisser pour sélectionner, double-clic pour prendre un mot.
+- Pendant la saisie, Ctrl + Z annule mot par mot, et Ctrl + Retour arrière efface un mot.
+- Plusieurs phrases à la fois : Ctrl + clic ou Maj + clic dans la liste, ou Ctrl + A, puis rôle, piste, décalage, voix off ou suppression en une fois.
+- La bande défile quand on tire un signe ou une phrase contre son bord.
+- La liste des phrases se filtre aussi par texte, VO ou note.
+- Supprimer une phrase ne demande plus de confirmation : Ctrl + Z la rend.
+- Après un export, un lien « Ouvrir » à côté du message remplace la question.
+- Un projet et sa vidéo se déposent ensemble dans la fenêtre ; les boîtes de choix de fichier partent du dossier du projet.
+- Un clic sur le grand timecode ouvre « Aller au timecode ».
+- Préférences en onglets, menu Contrôle plus court, boutons plus grands, écran sombre à la place de la mire sans vidéo.
+- Fichiers mieux protégés d'une coupure de courant ; la phrase en cours de saisie est comprise dans la sauvegarde automatique.
+- Lire un son, une vidéo à convertir ou les sous-titres d'une vidéo ne fige plus la fenêtre.
+
+- Rythmeo existe aussi pour Linux : paquet .deb (Ubuntu 22.04, Debian 12 et suivants) et Flatpak.
+- Les mots inconnus sont soulignés avec le correcteur de l'ordinateur ; un clic droit propose des corrections. Vérifier (F4) les liste.
+- Ctrl + T lit la phrase courante avec la voix de l'ordinateur ; sous Windows, par la sortie choisie dans Rythmeo.
+- Ctrl + K retrouve et lance n'importe quelle commande par son nom.
+- Rythmeo suit les réglages d'accessibilité de l'ordinateur : contraste élevé, animations réduites, taille du texte. L'apparence claire ou sombre peut aussi le suivre (Préférences).
+- Le contraste renforcé vaut pour toute la fenêtre, plus seulement pour la bande.
+- L'écran reste allumé pendant la lecture et l'enregistrement ; la fin d'un long export se signale dans la barre des tâches.
+- Les projets apparaissent dans les documents récents de Windows et de macOS, et Fichier > Montrer dans l'Explorateur retrouve le dernier fichier enregistré ou exporté.
+- Si la sortie son ne répond pas, l'image avance quand même et un message le dit.
+- Lecteur d'écran : la bande dit la phrase courante, son rôle, sa VO et sa note ; la liste et les messages sont lus aussi.
+- Import et export TTAL, le format d'échange de Netflix (Fichier > Importer, Fichier > Exporter).
+- Suivre un timecode externe, LTC ou MTC : Rythmeo lit et s'arrête avec la station audio (menu Contrôle).
+- Suivre un nouveau montage : Rythmeo compare le son des deux vidéos et déplace les phrases avec leur scène (menu Outils).
+- Répéter (Ctrl + Maj + P) fait défiler une phrase ou une boucle sans enregistrer, avec la VO, la VI ou sans le film ; Réécouter (Ctrl + Maj + L) fait entendre la prise retenue.
+- Répétition, prise et réécoute ont chacune leur cadre de couleur et leur mot, sur l'image et l'écran comédien.
+- L'écran comédien annonce la réplique suivante, et dans combien de secondes.
+- Une prise dont le texte a changé depuis est signalée « à refaire » et compte dans le reste à faire ; on peut aussi la garder telle quelle.
+- Plan de séance pour tableur, et durée estimée par rôle.
+- La sortie son se choisit dans les préférences.
+- Une phrase trop rapide à dire se signale sur la bande, avec son débit.
+- Ctrl + J et Ctrl + L font entendre la demi-seconde d'avant ou d'après, puis la tête revient à sa place.
+- Maj + Entrée valide le texte et ouvre la phrase suivante.
+- Note et texte VO pour chaque phrase (Ctrl + I), visibles sur la bande et dans la liste ; le filtre « Avec une note » les retrouve.
+- Des sous-titres peuvent remplir le texte VO des phrases déjà posées.
+
+- Accueil : ouvrir une vidéo, un projet ou un fichier récent d'un clic.
+- Vue d'ensemble du film au-dessus de la bande ; un clic y va (Affichage > Vue d'ensemble).
+- Barre de signes : chaque signe avec son dessin et sa touche (Affichage > Barre de signes).
+- Un message reste affiché jusqu'au prochain geste ; un clic sur « Messages » montre les derniers.
+- Textes plus lisibles partout, surtout les explications des boîtes de dialogue.
+- Nouveaux menus Phrase et Outils, sortis du menu Édition ; les raccourcis ne changent pas.
+- Lien pour créer un compte DDD, dans la fenêtre de connexion.
+
 Rythmeo 0.11.0
 
 - Nouveau logo ; les fichiers .detx ont leur propre icône.

@@ -49,6 +49,13 @@ impl Transport {
         self.rebase(self.pos);
     }
 
+    /// N'attend plus le son : l'image part tout de suite, sur sa propre horloge.
+    pub fn go_silent(&mut self) {
+        if self.waiting.take().is_some() {
+            self.rebase(self.pos);
+        }
+    }
+
     pub fn pause(&mut self) {
         self.rate = 0.0;
         self.waiting = None;

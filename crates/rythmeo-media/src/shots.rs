@@ -62,7 +62,7 @@ impl Drop for Job {
 pub fn detect(path: &Path, fps: f64, min_ms: u32) -> Result<Job, String> {
     let mut child = command("ffmpeg")
         .args(["-v", "error", "-nostdin", "-i"]).arg(path)
-        .args(["-map", "0:V:0", "-an", "-sn", "-vf", &format!("scale={W}:{H}:flags=area"), "-fps_mode", "passthrough", "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1"])
+        .args(["-map", "0:V:0", "-an", "-sn", "-vf", &format!("scale={W}:{H}:flags=area"), crate::fps_mode(), "passthrough", "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1"])
         .spawn().map_err(|e| format!("FFmpeg est introuvable ({e})."))?;
     let mut out = child.stdout.take().unwrap();
     let cancel = Arc::new(AtomicBool::new(false));

@@ -103,7 +103,7 @@ fn any_format_is_frame_accurate() {
         ("v.vob", &["-c:v", "mpeg2video", "-q:v", "2", "-f", "vob"], false),
         ("r.m2v", &["-c:v", "mpeg2video", "-q:v", "2"], false),
         ("f.mkv", &["-c:v", "ffv1"], true),
-        ("g.mkv", &["-vf", "select='not(gt(n,40)*eq(mod(n,3),1))'", "-fps_mode", "vfr", "-c:v", "ffv1"], false),
+        ("g.mkv", &["-vf", "select='not(gt(n,40)*eq(mod(n,3),1))'", rythmeo_media::fps_mode(), "vfr", "-c:v", "ffv1"], false),
     ];
     for (name, args, direct) in cases {
         let Some(p) = make_raw(name, "20+2*N", args) else { return };
@@ -149,4 +149,50 @@ fn cancelled_preparation_leaves_nothing() {
     assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
     let _ = std::fs::remove_dir_all(cache);
     let _ = std::fs::remove_file(p);
+}
+
+/// Deux montages compressés autrement : les scènes se retrouvent, à moins d'une image près.
+#[test]
+fn a_new_cut_is_found_in_compressed_files() {
+    use rythmeo_media::{conform::scenes, wave::Wave};
+    if !rythmeo_media::available() {
+        return;
+    }
+    // Des bruits de force et de durée variées, comme des répliques.
+    let mut x = 77u32;
+    let mut next = || {
+        x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+        x >> 8
+    };
+    let mut sound: Vec<i16> = Vec::new();
+    while sound.len() < 90 * 8000 {
+        let (gain, len) = ((next() % 100) as f32 / 100.0, 800 + next() as usize % 5000);
+        sound.extend((0..len).map(|_| ((next() % 40000) as f32 - 20000.0) * gain).map(|v| v as i16));
+    }
+    sound.truncate(90 * 8000);
+    let part = |a: usize, b: usize| &sound[a * 8000..b * 8000];
+    let save = |name: &str, s: &[i16], codec: &[&str]| {
+        let raw = std::env::temp_dir().join(format!("rythmeo-montage-{}-{name}.raw", std::process::id()));
+        std::fs::write(&raw, s.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+        let p = raw.with_extension("mka");
+        let ok = Command::new(rythmeo_media::tool("ffmpeg")).args(["-v", "error", "-y", "-f", "s16le", "-ar", "8000", "-ac", "1", "-i"]).arg(&raw).args(codec).arg(&p).status().unwrap();
+        assert!(ok.success());
+        let w = Wave::start(&p, 0).unwrap();
+        let t = Instant::now();
+        while !w.done() && t.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let v = w.peaks();
+        let _ = (std::fs::remove_file(&raw), std::fs::remove_file(&p));
+        v
+    };
+    let old = save("ancien", &sound, &["-c:a", "pcm_s16le"]);
+    // 30..42 coupé, trois secondes de silence au début, et un son un peu plus faible.
+    let new = save("nouveau", &[&vec![0; 3 * 8000][..], part(0, 30), part(42, 90)].concat(), &["-af", "volume=0.7", "-c:a", "aac", "-b:a", "64k", "-ar", "48000"]);
+    let s = scenes(&old, &new);
+    assert_eq!(s.len(), 2, "{s:?}");
+    assert!((s[0].to - 30.0).abs() < 0.4 && (s[1].from - 42.0).abs() < 0.4, "{s:?}");
+    // Le codec AAC ajoute un petit retard, commun à tout le fichier.
+    let (a, b) = (s[0].at - s[0].from - 3.0, s[1].at - s[1].from + 9.0);
+    assert!(a.abs() < 0.04 && b.abs() < 0.04, "{a} {b}");
 }

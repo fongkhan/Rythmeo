@@ -54,7 +54,7 @@ fn bar(ui: &mut Ui, p: &Progress) {
     ui.add(if p.total.load(Relaxed) > 0 { bar } else { bar.animate(true) });
     let note = p.note();
     if !note.is_empty() {
-        ui.weak(note);
+        crate::views::note(ui, note);
     }
 }
 

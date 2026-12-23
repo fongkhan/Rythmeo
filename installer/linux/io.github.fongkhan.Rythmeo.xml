@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-detx">
+    <comment>DetX rhythm band</comment>
+    <comment xml:lang="fr">Bande rythmo DetX</comment>
+    <icon name="io.github.fongkhan.Rythmeo.Detx"/>
+    <sub-class-of type="application/xml"/>
+    <glob pattern="*.detx"/>
+  </mime-type>
+</mime-info>

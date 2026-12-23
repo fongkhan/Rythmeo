@@ -73,7 +73,7 @@ pub fn table(doc: &Document, rows: &[RoleStats], sep: char) -> String {
 }
 
 /// Un nom ne doit ni casser le tableau, ni être pris pour une formule.
-fn cell(s: &str, sep: char) -> String {
+pub fn cell(s: &str, sep: char) -> String {
     let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let s = if s.starts_with(['=', '+', '-', '@']) { format!("'{s}") } else { s };
     if s.contains([sep, '"']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }

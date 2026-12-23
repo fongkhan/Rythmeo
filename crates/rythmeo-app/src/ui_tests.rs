@@ -30,6 +30,8 @@ fn harness(file: Option<PathBuf>) -> H {
     }
     settle(&mut h);
     h.state_mut().settings.ask_role = false;
+    // Le dictionnaire dépend de l'ordinateur : seul l'essai du correcteur s'en sert.
+    h.state_mut().settings.spell = false;
     h
 }
 
@@ -474,6 +476,7 @@ fn difficult_video_is_prepared_once() {
     h.step();
     shot(&mut h, "preparation");
     wait_dialog(&mut h);
+    settle(&mut h);
     let v = h.state().video.as_ref().expect("vidéo ouverte");
     assert!(v.source == p && v.path != p && v.info.has_audio);
     assert_eq!(h.state().doc.header.video, p.display().to_string());
@@ -505,7 +508,10 @@ fn sound_only_tracks_and_rotation() {
     assert!(h.state().audio_track == 1 && !h.state().vi);
 
     let flat = generate("plat.mp4", &[&PICTURE[..], &["-c:v", "mpeg4"]].concat()).unwrap();
-    let turned = generate("tourne.mp4", &["-display_rotation", "90", "-i", flat.to_str().unwrap(), "-c", "copy"]).unwrap();
+    // Avant FFmpeg 6, la rotation s'écrivait comme une étiquette.
+    let flat = flat.to_str().unwrap();
+    let turn: &[&str] = if rythmeo_media::fps_mode() == "-vsync" { &["-i", flat, "-c", "copy", "-metadata:s:v:0", "rotate=90"] } else { &["-display_rotation", "90", "-i", flat, "-c", "copy"] };
+    let turned = generate("tourne.mp4", turn).unwrap();
     open_media(&mut h, &turned);
     let v = h.state().video.as_ref().unwrap();
     assert_eq!((v.info.width, v.info.height, v.width, v.height), (240, 320, 240, 320));
@@ -658,7 +664,7 @@ fn subtitles_import() {
     let srt = dir().join("dialogue.srt");
     // Windows-1252, comme beaucoup de vieux fichiers.
     std::fs::write(&srt, b"1\r\n00:00:01,000 --> 00:00:02,000\r\nUn \xe9t\xe9\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,000\r\n[rires]\r\n").unwrap();
-    h.state_mut().dropped(&srt);
+    h.state_mut().dropped(std::slice::from_ref(&srt));
     for _ in 0..6 {
         h.step();
     }
@@ -686,6 +692,7 @@ Dialogue: 0,0:00:01.00,0:00:02.00,Default,Akira,0,0,0,,Salut, toi
     let args = [&PICTURE[..], &["-i", ass.to_str().unwrap(), "-c:v", "ffv1", "-c:s", "ass"]].concat();
     let Some(mkv) = generate("avec_st.mkv", &args) else { return };
     h.state_mut().import_subtitles(Some(&mkv));
+    settle(&mut h);
     let Some(Dialog::Subtitles { cues, opt, .. }) = &h.state().dialog else { panic!("boîte attendue") };
     assert!(opt.roles && cues[0].role.as_deref() == Some("Akira") && cues[0].text == "Salut, toi", "{cues:?}");
 }
@@ -1084,12 +1091,12 @@ fn loops_are_recorded_for_one_role() {
     h.state_mut().goto(90060);
     let t0 = dubbing(&mut h);
     h.state_mut().goto(t0 + 60);
-    h.state_mut().rec.by_loop = true;
+    h.state_mut().rec.what = crate::rec::What::Loop;
     let t = h.state().target().unwrap();
     assert_eq!((t.name.as_str(), t.from, t.to, t.parts.len()), ("Zoé", 1.6, 5.0, 1));
     h.state_mut().goto(t0 + 10);
     assert!(h.state().target().is_err());
-    h.state_mut().rec.by_loop = false;
+    h.state_mut().rec.what = crate::rec::What::Line;
     assert_eq!(h.state().target().unwrap().label, "Tu as entendu ?", "la phrase qui arrive");
     // Décompte : rien n'est enregistré si on l'arrête.
     h.state_mut().settings.rec_countdown = true;
@@ -1123,6 +1130,7 @@ fn linked(film: &str) -> Option<(H, rythmeo_ddd::fake::Server, std::sync::Arc<st
 }
 
 /// `more` : ce que FFmpeg ajoute au film.
+#[cfg(debug_assertions)]
 fn linked_film(film: &str, more: &[&str]) -> Option<(H, rythmeo_ddd::fake::Server, std::sync::Arc<std::sync::Mutex<rythmeo_ddd::fake::Ddd>>)> {
     let v = video()?;
     // Un film propre à chaque essai : les résultats se gardent par empreinte.
@@ -1186,15 +1194,23 @@ fn an_attachment_stays_here() {
     unlink(&mut h);
 }
 
+/// Le site de test n'existe pas dans une version publiée : ces essais s'y passent sans rien faire.
+#[cfg(not(debug_assertions))]
+fn linked_film(_: &str, _: &[&str]) -> Option<(H, rythmeo_ddd::fake::Server, std::sync::Arc<std::sync::Mutex<rythmeo_ddd::fake::Ddd>>)> {
+    None
+}
+
 /// Remet les réglages comme avant, pour les autres essais.
 fn unlink(h: &mut H) {
     let s = &mut h.state_mut().settings;
     (s.ddd_account, s.ddd_voices, s.ddd_auto_analyse) = Default::default();
+    #[cfg(debug_assertions)]
     s.set_ddd_site("");
     s.save();
 }
 
 #[test]
+#[cfg(debug_assertions)]
 fn ddd_is_never_contacted_unasked() {
     let mut h = harness(None);
     let ctx = h.ctx.clone();
@@ -1267,6 +1283,7 @@ fn a_film_longer_than_the_plan_allows_is_announced() {
     until(&mut h, "les projets", |h| h.state().send_stage() == "choix 2");
     let w = h.state().send_warning().unwrap();
     assert!(w.contains("L'offre Studio permet des vidéos de 0.001 min") && w.contains("DDD refusera"), "{w}");
+    unlink(&mut h);
 }
 
 #[test]
@@ -1289,6 +1306,7 @@ fn a_failed_media_preparation_stops_and_can_be_relaunched() {
     h.state_mut().send_again();
     until(&mut h, "la fin", |h| h.state().send_stage().contains("est prête sur DDD"));
     assert_eq!(ddd.lock().unwrap().videos[0].status, "ready");
+    unlink(&mut h);
 }
 
 #[test]
@@ -1773,7 +1791,7 @@ fn a_loop_is_analysed_line_by_line() {
     (l.track, l.text) = (1, "Dis ?".into());
     (l.signs[0].frame, l.signs[1].frame, l.signs[1].anchor) = (t0 + 80, t0 + 95, Some(5));
     h.state_mut().doc.lines.push(l);
-    h.state_mut().rec.by_loop = true;
+    h.state_mut().rec.what = crate::rec::What::Loop;
     h.state_mut().goto(t0 + 60);
     record(&mut h, 2.0, 99.0);
     let t = h.state().rec.takes[0].clone();
@@ -2019,7 +2037,7 @@ fn session_progress_next_mute_and_plan() {
     assert_eq!(shortcut_of(Key::N, Modifiers::COMMAND | Modifiers::SHIFT), Some(Cmd::NextMute));
     let plan = h.state().session_plan();
     assert!(plan.contains("Écoute encore.") && plan.contains("Rien du tout.") && !plan.contains("Tu as entendu"), "{plan}");
-    assert!(plan.contains("Zoé") && plan.contains("1 phrase(s) à enregistrer sur 2"), "{plan}");
+    assert!(plan.contains("Zoé") && plan.contains("1 phrase à enregistrer sur 2"), "{plan}");
 }
 
 fn shortcut_of(k: Key, m: Modifiers) -> Option<Cmd> {
@@ -2291,6 +2309,366 @@ fn the_last_project_reopens_when_asked() {
     assert_eq!(start_file(None, &s), None, "fichier disparu");
 }
 
+/// Au lancement, des boutons et les fichiers récents ; plus rien dès qu'un travail est ouvert.
+#[test]
+fn the_welcome_screen_guides_the_first_steps() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    let p = dir().join("accueil.detx");
+    std::fs::write(&p, detx::store(&rythmeo_core::Document::new(), "essai")).unwrap();
+    h.state_mut().settings.recent = vec![p.clone(), dir().join("disparu.detx")];
+    h.run_steps(3);
+    assert!(h.query_by_label("Ouvrir une vidéo ou un son…").is_some());
+    assert!(h.query_by_label("Ouvrir un projet…").is_some());
+    shot(&mut h, "accueil");
+    h.get_by_label_contains("accueil.detx").click();
+    h.run_steps(4);
+    assert_eq!(h.state().path.as_deref(), Some(p.as_path()));
+    assert!(h.query_by_label("Ouvrir un projet…").is_none(), "le projet ouvert prend la place");
+}
+
+/// La vue d'ensemble montre tout le film ; un clic y va.
+#[test]
+fn the_overview_goes_anywhere() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    let t0 = dubbing(&mut h);
+    h.state_mut().rec.panel = false;
+    h.run_steps(3);
+    let (from, to) = h.state().film_range();
+    assert!(from == t0 && to >= t0 + 125);
+    let r = h.get_by_label("Vue d'ensemble").raw_bounds().unwrap();
+    let at = eframe::egui::Pos2::new((r.x0 + (r.x1 - r.x0) * 0.5) as f32, ((r.y0 + r.y1) / 2.0) as f32);
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerMoved(at));
+        h.input_mut().events.push(Event::PointerButton { pos: at, button: eframe::egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    let mid = (from + to) / 2;
+    assert!((h.state().transport.frame() - mid).abs() <= 1, "{} au lieu de {mid}", h.state().transport.frame());
+    h.state_mut().settings.overview = false;
+    h.run_steps(2);
+    assert!(h.query_by_label("Vue d'ensemble").is_none());
+}
+
+/// La barre de signes pose les mêmes signes que les touches.
+#[test]
+fn the_sign_bar_places_signs() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    h.state_mut().goto(50);
+    h.run_steps(3);
+    h.get_by_label(SignKind::InOpen.label()).click();
+    h.run_steps(3);
+    h.state_mut().goto(80);
+    h.get_by_label(SignKind::OutClose.label()).click();
+    h.run_steps(3);
+    let l = &h.state().doc.lines[0];
+    assert_eq!((l.start(), l.out(), l.signs[1].kind), (50, Some(80), SignKind::OutClose));
+    shot(&mut h, "barre-signes");
+}
+
+/// Un message reste jusqu'au prochain geste, puis se retrouve dans la liste.
+#[test]
+fn messages_wait_for_the_user() {
+    let mut h = harness(None);
+    h.state_mut().say("Le disque est plein.");
+    h.state_mut().age_status(Duration::from_secs(60));
+    h.run_steps(2);
+    assert_eq!(h.state().status(), "Le disque est plein.", "personne n'a encore bougé");
+    key(&mut h, Key::ArrowRight, Modifiers::ALT);
+    h.run_steps(2);
+    assert_eq!(h.state().status(), "");
+    assert_eq!(h.state().messages.back().map(String::as_str), Some("Le disque est plein."));
+}
+
+/// Tous les textes de l'interface se lisent : 4,5 au moins, dans les deux thèmes.
+#[test]
+fn texts_have_enough_contrast() {
+    use crate::views;
+    use eframe::egui::Color32;
+    fn lum(c: Color32) -> f32 {
+        let f = |v: u8| { let v = v as f32 / 255.0; if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } };
+        0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+    }
+    let ratio = |a: Color32, b: Color32| { let (a, b) = (lum(a), lum(b)); (a.max(b) + 0.05) / (a.min(b) + 0.05) };
+    for (dark, contrast) in [(true, false), (false, false), (true, true), (false, true)] {
+        let v = views::visuals(dark, contrast);
+        for c in [v.warn_fg_color, v.error_fg_color].into_iter().filter(|_| contrast) {
+            assert!(ratio(c, v.panel_fill) >= 7.0, "alerte, contraste renforcé, sombre {dark}");
+        }
+        // Fond d'une phrase choisie, mêlé au panneau.
+        let picked = v.panel_fill.lerp_to_gamma(v.selection.bg_fill, views::PICKED);
+        for (what, a, b) in [
+            ("texte", v.text_color(), v.panel_fill), ("explication", views::note_color(dark), v.window_fill),
+            ("phrase choisie", v.text_color(), picked), ("bouton principal", Color32::WHITE, views::PRIMARY),
+            ("temps de la bande", crate::rythmo::time_color(dark), crate::rythmo::band_colors(dark).1),
+        ] {
+            assert!(ratio(a, b) >= 4.5, "{what}, sombre {dark} : {:.2}", ratio(a, b));
+        }
+    }
+}
+
+/// Ctrl + J et Ctrl + L font entendre une demi-seconde, puis la tête revient où elle était.
+#[test]
+fn half_a_second_around_a_sign() {
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    let t0 = dubbing(&mut h);
+    h.state_mut().goto(t0 + 50);
+    h.state_mut().run(Cmd::ListenAround(-1), &ctx);
+    assert!(h.state().transport.playing());
+    let from = h.state().transport.frame();
+    assert!((t0 + 37..=t0 + 39).contains(&from), "{from}");
+    h.state_mut().run(Cmd::ListenAround(1), &ctx);
+    assert!(h.state().transport.playing() && h.state().transport.frame() >= t0 + 50, "l'autre côté, depuis le même signe");
+    let t = Instant::now();
+    while h.state().transport.playing() && t.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+    }
+    assert_eq!(h.state().transport.frame(), t0 + 50);
+}
+
+/// Maj + Entrée valide le texte et ouvre la phrase suivante.
+#[test]
+fn validate_and_go_to_the_next_line() {
+    let mut h = harness(None);
+    let t0 = dubbing(&mut h);
+    h.state_mut().goto(t0 + 50);
+    h.state_mut().enter_edit(0);
+    text(&mut h, "!");
+    key(&mut h, Key::Enter, Modifiers::SHIFT);
+    assert_eq!(h.state().doc.lines[0].text, "Tu as entendu ?!");
+    assert_eq!(h.state().editing.as_ref().map(|e| e.line), Some(1));
+    assert_eq!(h.state().transport.frame(), t0 + 100);
+    key(&mut h, Key::Enter, Modifiers::SHIFT);
+    assert!(h.state().editing.is_none(), "après la dernière, la saisie se ferme");
+}
+
+/// Note et texte VO : dans la boîte, dans le filtre, et d'un seul Ctrl + Z.
+#[test]
+fn a_line_has_a_note_and_its_original_text() {
+    use crate::dialogs::Dialog;
+    use crate::views::ScriptFilter;
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    let t0 = dubbing(&mut h);
+    h.state_mut().rec.panel = false;
+    h.state_mut().goto(t0 + 60);
+    h.state_mut().run(Cmd::LineNotes, &ctx);
+    h.run_steps(2);
+    let Some(Dialog::LineNotes { note, vo, .. }) = &mut h.state_mut().dialog else { panic!("boîte attendue") };
+    *note = "Vérifier le tutoiement".into();
+    *vo = "Did you hear that?".into();
+    shot(&mut h, "note-vo");
+    let d = h.state_mut().dialog.take().unwrap();
+    h.state_mut().accept(d);
+    assert_eq!((h.state().doc.lines[0].note.as_str(), h.state().doc.lines[0].vo.as_str()), ("Vérifier le tutoiement", "Did you hear that?"));
+    assert!(h.state().script_shows_with(&ScriptFilter::Noted, 0) && !h.state().script_shows_with(&ScriptFilter::Noted, 1));
+    h.state_mut().doc.lines[1].text = "Rien du tout, je te l'ai déjà dit mille fois.".into();
+    h.run_steps(2);
+    shot(&mut h, "debit-vo");
+    h.state_mut().doc.lines[1].text = "Rien du tout.".into();
+    h.state_mut().run(Cmd::Undo, &ctx);
+    assert!(h.state().doc.lines[0].note.is_empty());
+}
+
+/// Des sous-titres de la version originale se rangent en face des phrases.
+#[test]
+fn subtitles_can_fill_the_original_text() {
+    use crate::dialogs::Dialog;
+    let mut h = harness(None);
+    dubbing(&mut h);
+    let p = dir().join("vo.srt");
+    std::fs::write(&p, "1\n00:00:02,000 --> 00:00:03,000\nDid you hear that?\n\n2\n00:00:04,100 --> 00:00:05,000\nNothing at all.\n").unwrap();
+    h.state_mut().import_subtitles(Some(&p));
+    let Some(Dialog::Subtitles { vo, .. }) = &mut h.state_mut().dialog else { panic!("boîte attendue") };
+    *vo = true;
+    let d = h.state_mut().dialog.take().unwrap();
+    h.state_mut().accept(d);
+    assert_eq!(h.state().doc.lines.len(), 2, "aucune phrase ajoutée");
+    assert_eq!(h.state().doc.lines[1].vo, "Nothing at all.");
+}
+
+/// Répéter : la bande défile avec l'élan, sans micro ni prise, puis revient.
+#[test]
+fn a_rehearsal_records_nothing() {
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    let t0 = dubbing(&mut h);
+    h.state_mut().rec.mic = None;
+    h.state_mut().track = 0;
+    h.state_mut().goto(t0 + 60);
+    h.state_mut().run(Cmd::Rehearse, &ctx);
+    assert!(h.state().rec.busy() && h.state().transport.playing());
+    assert!(h.state().film_time(h.state().transport.pos) < 2.0, "l'élan d'abord");
+    h.run_steps(1);
+    shot(&mut h, "repetition");
+    let t = Instant::now();
+    while h.state().rec.busy() && t.elapsed() < Duration::from_secs(8) {
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+    }
+    assert!(!h.state().rec.busy() && !h.state().transport.playing());
+    assert_eq!(h.state().transport.frame(), t0 + 50, "retour au début de la phrase");
+    assert!(h.state().rec.takes.is_empty());
+}
+
+/// Changer le texte d'une phrase rend sa voix « à refaire » ; revenir au texte, ou le confirmer, la rend bonne.
+#[test]
+fn a_changed_text_asks_for_a_new_take() {
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    h.state_mut().goto(90000);
+    h.state_mut().doc.header.timestamp = 90000;
+    let t0 = dubbing(&mut h);
+    h.state_mut().track = 0;
+    h.state_mut().goto(t0 + 60);
+    record(&mut h, 2.0, 99.0);
+    assert_eq!(h.state().line_voice(0), Some(true));
+    h.state_mut().edit(|d| { d.lines[0].text = "Tu as bien entendu ?".into(); Ok(()) });
+    assert_eq!(h.state().line_voice(0), Some(false), "à refaire");
+    assert_eq!(h.state().progress()[0].1, 0);
+    h.run_steps(2);
+    shot(&mut h, "a-refaire");
+    h.state_mut().run(Cmd::Undo, &ctx);
+    assert_eq!(h.state().line_voice(0), Some(true));
+    h.state_mut().edit(|d| { d.lines[0].text = "Tu as entendu, toi ?".into(); Ok(()) });
+    let id = h.state().rec.takes[0].id.clone();
+    h.state_mut().confirm_text(&id);
+    assert_eq!(h.state().line_voice(0), Some(true), "confirmée telle quelle");
+    // Réécouter la prise retenue.
+    h.state_mut().goto(t0 + 60);
+    h.state_mut().run(Cmd::Relisten, &ctx);
+    assert!(h.state().transport.playing() && h.state().rec.solo.is_some());
+    h.state_mut().stop();
+    h.state_mut().close_takes();
+}
+
+/// L'écran comédien annonce la réplique suivante, celle du rôle mis en avant s'il y en a un.
+#[test]
+fn the_actor_screen_announces_the_next_line() {
+    let mut h = harness(None);
+    let t0 = dubbing(&mut h);
+    h.state_mut().goto(t0);
+    assert_eq!(h.state().next_for_actor(), Some(0));
+    h.state_mut().actor_role = h.state().doc.lines[1].role.clone();
+    assert_eq!(h.state().next_for_actor(), Some(1));
+    let ctx = h.ctx.clone();
+    h.state_mut().run(Cmd::ActorScreen(None), &ctx);
+    h.run_steps(3);
+    shot(&mut h, "replique-suivante");
+    h.state_mut().settings.dark = false;
+    shot(&mut h, "comedien-clair");
+    h.state_mut().goto(t0 + 110);
+    assert_eq!(h.state().next_for_actor(), None);
+}
+
+/// Plan de séance pour tableur, avec le temps estimé par rôle dans la page.
+#[test]
+fn the_session_plan_opens_in_a_spreadsheet() {
+    let mut h = harness(None);
+    dubbing(&mut h);
+    h.state_mut().doc.lines[1].text = "=Rien ; du tout".into();
+    h.state_mut().settings.plan_rate = 2;
+    let t = h.state().session_sheet();
+    let rows: Vec<&str> = t.lines().collect();
+    assert_eq!(rows[0], "\u{feff}Rôle;Boucle;Timecode;Durée (s);Texte;Note");
+    assert_eq!(rows[2], "Zoé;1;00:00:02:00;1,0;Tu as entendu ?;");
+    assert_eq!(rows[1], "Malo;1;00:00:04:00;1,0;\"'=Rien ; du tout\";", "ni formule, ni colonne de trop");
+    assert!(h.state().session_plan().contains("environ 30 min"), "une phrase, à deux par heure");
+}
+
+/// La sortie choisie dans les préférences est celle qui s'ouvre ; débranchée, celle de l'ordinateur la remplace.
+#[test]
+fn the_sound_output_can_be_chosen() {
+    use rythmeo_media::audio::{outputs, AudioOut};
+    let Some(last) = outputs().into_iter().rev().find(|n| AudioOut::open(Some(n)).is_ok_and(|a| !a.moved(Some(n)))) else { return };
+    let mut h = harness(None);
+    h.state_mut().settings.output_name = Some(last.clone());
+    h.state_mut().check_sound();
+    assert!(!h.state().audio.as_ref().unwrap().moved(Some(&last)));
+    if AudioOut::new().is_ok() {
+        assert!(AudioOut::open(Some("Sortie débranchée")).is_ok_and(|a| !a.moved(Some("Sortie débranchée"))));
+    }
+}
+
+/// Rythmeo part, se cale et s'arrête avec la station, quelle que soit sa cadence.
+#[test]
+fn an_external_timecode_is_followed() {
+    use rythmeo_media::{ltc::Tc, sync::Follower};
+    let mut h = harness(None);
+    h.state_mut().goto(90000);
+    h.state_mut().doc.header.timestamp = 90000;
+    let tc = |f: i64| Tc { h: 1, m: 0, s: (f / 24) as u8, f: (f % 24) as u8, fps: 24, drop: false };
+    assert_eq!(h.state().frame_of_tc(tc(12)), Some(90012.5), "la moitié d'une seconde, à 24 comme à 25");
+    h.state_mut().chase = Some(crate::sync::Chase::new(Follower::fake()));
+    // Un timecode isolé place la tête, sans lire.
+    let start = Instant::now();
+    h.state().chase.as_ref().unwrap().link.feed(tc(240), start);
+    h.step();
+    assert!(!h.state().transport.playing() && h.state().transport.frame() == 90250);
+    // La station lit pendant deux secondes, à partir de la cinquième.
+    let begin = Instant::now();
+    let mut sent = -1;
+    while begin.elapsed() < Duration::from_millis(2600) {
+        let f = (begin.elapsed().as_secs_f64() * 24.0) as i64;
+        if f > sent && f < 48 {
+            sent = f;
+            h.state().chase.as_ref().unwrap().link.feed(tc(120 + f), begin + Duration::from_secs_f64(f as f64 / 24.0));
+        }
+        h.step();
+        if f == 40 {
+            let want = 90125.0 + begin.elapsed().as_secs_f64() * 25.0;
+            assert!(h.state().transport.playing() && (h.state().transport.pos - want).abs() < 2.5, "{} au lieu de {want}", h.state().transport.pos);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!h.state().transport.playing(), "la station s'est arrêtée");
+}
+
+/// Une nouvelle version du film : les phrases vont avec leur scène, et tout s'annule d'un coup.
+#[test]
+fn a_new_cut_is_followed() {
+    use crate::dialogs::Dialog;
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    let t0 = dubbing(&mut h);
+    let before = h.state().doc.clone();
+    // Cinquante images entrent au début ; la seconde phrase est dans une scène coupée.
+    let d = Dialog::Conform { path: dir().join("absente.mp4"), scenes: vec![(t0, t0 + 90, t0 + 50)], gone: 1, check: 0 };
+    h.state_mut().dialog = Some(Dialog::Conform { path: dir().join("absente.mp4"), scenes: vec![(t0, t0 + 90, t0 + 50), (t0 + 140, t0 + 900, t0 + 120)], gone: 1, check: 2 });
+    h.run_steps(2);
+    shot(&mut h, "montage");
+    h.state_mut().dialog = None;
+    h.state_mut().accept(d);
+    assert_eq!(h.state().doc.lines.len(), 1);
+    assert_eq!(h.state().doc.lines[0].start(), t0 + 100);
+    h.state_mut().opening_media = None;
+    h.state_mut().run(Cmd::Undo, &ctx);
+    assert_eq!(h.state().doc.lines, before.lines);
+}
+
+/// Un lecteur d'écran lit la bande, la liste et les messages.
+#[test]
+fn the_band_speaks_to_a_screen_reader() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    let t0 = dubbing(&mut h);
+    h.state_mut().doc.lines[0].vo = "Did you hear that?".into();
+    h.state_mut().goto(t0 + 60);
+    h.run_steps(2);
+    assert!(h.query_by_label("Bande, piste 1, 00:00:02:10. Zoé : Tu as entendu ?. VO : Did you hear that?").is_some());
+    assert!(h.query_by_label("Malo, 00:00:04:00, Rien du tout.").is_some());
+    h.state_mut().goto(t0 + 80);
+    h.run_steps(2);
+    assert!(h.query_by_label("Bande, piste 1, 00:00:03:05. Aucune phrase ici.").is_some());
+    h.state_mut().say("Le disque est plein.");
+    h.run_steps(2);
+    assert!(h.query_by_label("Le disque est plein.").is_some());
+}
+
 #[test]
 fn undo_during_a_line_drag_ends_the_drag_first() {
     use crate::rythmo::Action::*;
@@ -2425,7 +2803,7 @@ fn a_loop_take_moves_only_as_a_whole() {
     h.state_mut().doc.header.timestamp = 90000;
     let t0 = dubbing(&mut h);
     h.state_mut().doc.lines[1].role = h.state().doc.lines[0].role.clone();
-    h.state_mut().rec.by_loop = true;
+    h.state_mut().rec.what = crate::rec::What::Loop;
     h.state_mut().track = 0;
     h.state_mut().goto(t0 + 60);
     record(&mut h, 2.0, 99.0);
@@ -2475,4 +2853,757 @@ fn lines_are_proposed_from_the_sound() {
     h.step();
     assert!(h.state().wave.is_none(), "l'onde reste masquée");
     h.state_mut().settings.waveform = true;
+}
+
+/// Une sortie son qui s'ouvre mais ne joue jamais n'empêche pas de travailler : l'image avance, et on le dit.
+#[test]
+fn a_dead_output_does_not_freeze_the_picture() {
+    let Some(v) = video() else { return };
+    let mut h = harness(None);
+    open_media(&mut h, &v);
+    wait_video(&mut h);
+    h.state_mut().settings.output_name = Some(rythmeo_media::audio::DEAF.into());
+    h.state_mut().check_sound();
+    if h.state().audio.is_none() {
+        return eprintln!("pas de carte son");
+    }
+    let run = |h: &mut H, ms: u64| {
+        let (t, from) = (Instant::now(), h.state().transport.pos);
+        while t.elapsed() < Duration::from_millis(ms) {
+            h.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        h.state().transport.pos - from
+    };
+    h.state_mut().play(1.0);
+    let n = run(&mut h, 2500);
+    assert!((25.0..=63.0).contains(&n), "après 2,5 s : {n} images");
+    assert!(h.state().status().contains("ne répond pas"), "{}", h.state().status());
+    // La lecture suivante n'attend plus du tout.
+    h.state_mut().stop();
+    h.state_mut().play(1.0);
+    let n = run(&mut h, 600);
+    assert!(n >= 12.0, "après 0,6 s : {n} images");
+}
+
+/// Ctrl + K : taper un bout de nom, Entrée, et la commande est lancée ; les commandes grisées n'y sont pas.
+#[test]
+fn any_command_is_found_by_its_name() {
+    let mut h = harness(None);
+    key(&mut h, Key::K, Modifiers::COMMAND);
+    h.run_steps(3);
+    let Some(crate::dialogs::Dialog::Palette { all, .. }) = &h.state().dialog else { panic!("pas de recherche") };
+    assert!(all.len() > 90, "{} commandes", all.len());
+    assert!(all.iter().any(|e| e.path == "Fichier › Exporter" && e.cmd == Cmd::ExportScript));
+    assert!(!all.iter().any(|e| e.cmd == Cmd::Undo), "rien à annuler : absente");
+    let shown = h.state().show_grid;
+    if let Some(crate::dialogs::Dialog::Palette { query, .. }) = &mut h.state_mut().dialog {
+        *query = "GRILLE".into();
+    }
+    h.run_steps(2);
+    shot(&mut h, "commandes");
+    h.input_mut().events.push(Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert!(h.state().dialog.is_none());
+    assert_ne!(h.state().show_grid, shown);
+}
+
+/// Le correcteur de l'ordinateur signale un mot, le corrige, et laisse passer le nom d'un rôle.
+#[test]
+fn unknown_words_are_shown_and_corrected() {
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    let t0 = dubbing(&mut h);
+    h.state_mut().settings.spell = true;
+    h.state_mut().goto(t0 + 50);
+    let line = h.state().current_line().expect("une phrase");
+    let n = h.state().doc.lines[line].text.chars().count();
+    h.state_mut().doc.replace_text(line, 0..n, "Il a mangé des bananess hier");
+    let t = Instant::now();
+    while h.state().misses(line).is_empty() && !h.state().speller.borrow().missing && t.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if h.state().speller.borrow().missing {
+        return eprintln!("pas de dictionnaire français");
+    }
+    let m = h.state().misses(line)[0];
+    assert_eq!((m.from, m.to), (15, 23));
+    shot(&mut h, "orthographe");
+    h.state_mut().run(Cmd::Verify, &ctx);
+    let Some(crate::dialogs::Dialog::Verify(list)) = &h.state().dialog else { panic!("rien à vérifier") };
+    assert!(list.iter().any(|p| p.line == Some(line) && p.message() == "Mot inconnu : « bananess »."));
+    h.state_mut().run(Cmd::Respell { line, from: m.from, to: m.to, text: "bananes".into() }, &ctx);
+    assert_eq!(h.state().doc.lines[line].text, "Il a mangé des bananes hier");
+    h.state_mut().run(Cmd::Undo, &ctx);
+    h.state_mut().doc.add_role("Bananess").unwrap();
+    assert!(h.state().misses(line).is_empty(), "un nom de rôle n'est pas une faute");
+}
+
+/// Ctrl + T lit la phrase, et lancer le film la fait taire.
+#[test]
+fn the_line_is_read_aloud() {
+    let mut h = harness(None);
+    let t0 = dubbing(&mut h);
+    h.state_mut().goto(t0 + 50);
+    key(&mut h, Key::T, Modifiers::COMMAND);
+    let line = h.state().current_line().expect("une phrase");
+    assert_eq!(h.state().voice.last, h.state().doc.lines[line].clean_text());
+    h.state_mut().play(1.0);
+    assert!(h.state().voice.last.is_empty(), "la voix ne couvre pas le film");
+}
+
+/// Clics de la souris sur la bande, à `x` pixels du repère, dans la première piste.
+fn click_band(h: &mut H, x: f32, times: usize, m: Modifiers) {
+    use eframe::egui::{PointerButton, Pos2};
+    let pos = Pos2::new(1360.0 * 0.25 + x, 610.0);
+    // Un clic isolé ne doit pas passer pour la suite du précédent.
+    for _ in 0..30 {
+        h.step();
+    }
+    h.input_mut().modifiers = m;
+    h.input_mut().events.push(Event::PointerMoved(pos));
+    h.step();
+    // Une image d'essai dure un quart de seconde : les deux clics d'un double-clic y tiennent.
+    h.input_mut().events.extend([true, false].into_iter().cycle().take(2 * times)
+        .map(|pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: m }));
+    h.step();
+    h.input_mut().modifiers = Modifiers::NONE;
+}
+
+#[test]
+fn the_mouse_places_the_caret_and_selects() {
+    let mut h = harness(None);
+    let t0 = dubbing(&mut h);
+    h.state_mut().rec.panel = false;
+    h.state_mut().settings.zoom = 10.0;
+    h.state_mut().track = 0;
+    h.state_mut().goto(t0 + 50);
+    h.state_mut().enter_edit(0);
+    h.step();
+    let carets = |h: &H| h.state().editing.as_ref().map(|e| (e.sel, e.caret));
+    // « Tu as entendu ? » occupe 250 pixels.
+    click_band(&mut h, 120.0, 1, Modifiers::NONE);
+    let (sel, middle) = carets(&h).unwrap();
+    assert!(sel == middle && (5..=10).contains(&middle), "{middle}");
+    click_band(&mut h, 160.0, 1, Modifiers::SHIFT);
+    let (sel, end) = carets(&h).unwrap();
+    assert!(sel == middle && end > middle, "Maj + clic étend : {sel}, {end}");
+    click_band(&mut h, 120.0, 2, Modifiers::NONE);
+    assert_eq!(h.state().selected_text().as_deref(), Some("entendu"));
+    drag_band(&mut h, 60.0, 180.0, Modifiers::NONE);
+    let (a, b) = carets(&h).unwrap();
+    assert!(a + 4 < b, "glisser sélectionne : {a}, {b}");
+    shot(&mut h, "selection-souris");
+    // Double-clic sur une phrase fermée : elle s'ouvre, curseur sous la souris.
+    h.state_mut().leave_edit();
+    click_band(&mut h, 120.0, 2, Modifiers::NONE);
+    assert_eq!(carets(&h), Some((middle, middle)));
+}
+
+#[test]
+fn typing_is_undone_word_by_word() {
+    let mut h = harness(None);
+    dubbing(&mut h);
+    h.state_mut().enter_edit(0);
+    key(&mut h, Key::A, CTRL);
+    text(&mut h, "Un petit mot");
+    let now = |h: &H| h.state().doc.lines[0].text.clone();
+    let word = if cfg!(target_os = "macos") { Modifiers::ALT } else { CTRL };
+    key(&mut h, Key::Backspace, word);
+    assert_eq!(now(&h), "Un petit ");
+    key(&mut h, Key::Home, Modifiers::NONE);
+    key(&mut h, Key::Delete, word);
+    assert_eq!(now(&h), "petit ");
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        key(&mut h, Key::Z, CTRL);
+        assert!(h.state().editing.is_some(), "la saisie reste ouverte");
+        seen.push(now(&h));
+    }
+    assert_eq!(seen, ["Un petit ", "Un petit mot", "Un petit ", "Un ", "U"]);
+    key(&mut h, Key::Y, CTRL);
+    assert_eq!(now(&h), "Un ");
+    for _ in 0..2 {
+        key(&mut h, Key::Z, CTRL);
+    }
+    assert_eq!(now(&h), "Tu as entendu ?");
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert_eq!(h.state().doc.lines.len(), 2);
+}
+
+#[test]
+fn a_deleted_line_comes_back_with_undo() {
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    let t0 = dubbing(&mut h);
+    h.state_mut().track = 0;
+    h.state_mut().goto(t0 + 60);
+    h.state_mut().run(Cmd::DeleteLine, &ctx);
+    assert_eq!(h.state().doc.lines.len(), 1);
+    assert!(h.state().status().contains("Phrase supprimée"));
+    h.state_mut().run(Cmd::Undo, &ctx);
+    assert_eq!(h.state().doc.lines.len(), 2);
+}
+
+#[test]
+fn a_line_being_typed_is_saved_too() {
+    let mut h = harness(None);
+    dubbing(&mut h);
+    h.state_mut().dirty = false;
+    h.state_mut().enter_edit(0);
+    assert!(!h.state().unsaved());
+    text(&mut h, "zyx");
+    assert!(h.state().unsaved(), "la saisie en cours compte");
+    h.state_mut().doc.header.title = "saisie en cours".into();
+    h.state_mut().last_autosave = Instant::now() - Duration::from_secs(7200);
+    h.step();
+    let saved = std::fs::read_dir(crate::settings::autosave_dir()).unwrap().flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("saisie en cours"))
+        .any(|e| std::fs::read_to_string(e.path()).unwrap().contains("zyx"));
+    assert!(saved);
+    assert!(h.state().editing.is_some(), "sans fermer la saisie");
+}
+
+/// Une voix libre se pose n'importe où, même sans une seule phrase, et ne compte pour aucune.
+#[test]
+fn a_free_voice_needs_no_line() {
+    use egui_kittest::kittest::Queryable;
+    use rythmeo_media::takes::{side_of, State};
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    h.state_mut().settings.rec_countdown = false;
+    h.state_mut().settings.rec_beep = false;
+    h.state_mut().settings.rec_preroll = 0.5;
+    h.state_mut().settings.rec_repeat = true;
+    h.state_mut().rec.mic = Some(rythmeo_media::mic::Mic::fake(48000));
+    h.state_mut().rec.panel = true;
+    h.state_mut().rec.what = crate::rec::What::Free;
+    h.state_mut().goto(50);
+    record(&mut h, 2.4, 3.0);
+    let t = h.state().rec.takes[0].clone();
+    assert!(t.kept && t.is_free() && t.state == State::Ready && t.role_name == "Voix libre", "{t:?}");
+    assert!(t.from == 2.0 && (2.9..3.6).contains(&t.to), "elle s'arrête quand on l'arrête : {t:?}");
+    assert_eq!(h.state().transport.frame(), 50, "retour où elle commence");
+    assert!(!h.state().blank() && h.state().dirty, "un document sans nom ne la perd pas");
+    let sound = h.state().rec.store.as_ref().unwrap().sound(&t);
+    let at = t.start + sound.iter().position(|x| *x > 0.5).expect("claquement") as f64 / 48000.0;
+    assert!((at - 2.4).abs() < 0.08, "la voix tombe à {at}");
+    // Avec des phrases, et au nom d'un rôle : la phrase, elle, reste à enregistrer.
+    dubbing(&mut h);
+    let zoe = h.state().doc.roles.iter().find(|r| r.name == "Zoé").unwrap().id.clone();
+    h.state_mut().rec.set_role(Some(zoe));
+    h.state_mut().goto(50);
+    record(&mut h, 2.2, 3.2);
+    let two = h.state().rec.takes.iter().find(|x| x.id != t.id).unwrap().clone();
+    assert!(two.kept && two.number == 2 && two.role_name == "Zoé (libre)", "{two:?}");
+    assert_eq!(h.state().line_voice(0), None);
+    assert!(h.state().progress().iter().all(|p| p.1 == 0));
+    assert!(!h.state().outdated(&two));
+    h.step();
+    shot(&mut h, "voix-libre");
+    assert_eq!(h.get_all_by_label_contains("Zoé, 00:00:02:00").count(), 2, "dans le script et parmi les voix libres");
+    // Les phrases bougent, pas elle ; elle s'exporte sur sa propre piste.
+    h.state_mut().edit(|d| d.move_line(0, 60));
+    assert_eq!(h.state().rec.takes.iter().find(|x| x.id == two.id).unwrap().from, 2.0);
+    let tracks: Vec<String> = h.state().voices_by_role(h.state().rec.kept()).into_iter().map(|r| r.0).collect();
+    assert_eq!(tracks, ["Voix libre", "Zoé (libre)"]);
+    h.state_mut().run(Cmd::Relisten, &ctx);
+    assert_eq!(h.state().rec.solo.as_ref().map(|s| s.0.clone()), Some(two.id.clone()));
+    h.state_mut().stop();
+    h.step();
+    h.state_mut().run(Cmd::Rehearse, &ctx);
+    assert!(!h.state().rec.busy(), "rien à répéter");
+    // Enregistré, fermé, rouvert.
+    let p = dir().join("voix-libre.detx");
+    h.state_mut().path = Some(p.clone());
+    h.state_mut().run(Cmd::Save, &ctx);
+    h.state_mut().run(Cmd::New, &ctx);
+    assert!(h.state().rec.takes.is_empty() && side_of(&p).exists());
+    h.state_mut().open_path(&p);
+    until(&mut h, "prises rouvertes", |h| h.state().rec.takes.len() == 2);
+    // Les réglages sont communs aux essais : « Enchaîner » ferait durer les suivants.
+    h.state_mut().settings.rec_repeat = false;
+    h.state_mut().settings.save();
+}
+
+#[test]
+fn the_script_is_filtered_by_text() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    dubbing(&mut h);
+    h.state_mut().doc.lines[1].vo = "Nothing at all".into();
+    let shown = |h: &H| (0..2).filter(|i| h.state().script_shows(*i)).collect::<Vec<_>>();
+    assert_eq!(shown(&h), [0, 1]);
+    // Sans accent ni majuscule, dans le texte comme dans la VO.
+    for (t, lines) in [("ENTENDU", vec![0]), ("nothing", vec![1]), ("absent", vec![])] {
+        h.state_mut().script_text = t.into();
+        h.step();
+        assert_eq!(shown(&h), lines, "{t}");
+    }
+    h.get_by_label_contains("Aucune phrase ne correspond");
+    shot(&mut h, "filtre-texte");
+    h.state_mut().new_document();
+    assert!(h.state().script_text.is_empty() || h.state().dirty);
+}
+
+#[test]
+fn the_big_timecode_opens_goto() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    dubbing(&mut h);
+    h.state_mut().goto(1500);
+    h.step();
+    h.get_by_label("00:01:00:00").click();
+    h.step();
+    h.step();
+    assert!(matches!(&h.state().dialog, Some(crate::dialogs::Dialog::Goto(t)) if t == "00:01:00:00"));
+    shot(&mut h, "aller-au-timecode");
+}
+
+#[test]
+fn an_export_offers_to_open_the_file() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    dubbing(&mut h);
+    h.state_mut().exported(PathBuf::from("C:/x/film - SCRIPT.rtf"));
+    h.step();
+    assert_eq!(h.state().status(), "Exporté : film - SCRIPT.rtf");
+    h.get_by_label("Ouvrir");
+    shot(&mut h, "exporte");
+    h.state_mut().say("autre chose");
+    h.step();
+    assert!(h.query_by_label("Ouvrir").is_none(), "le lien part avec son message");
+}
+
+#[test]
+fn a_project_and_its_video_are_dropped_together() {
+    let Some(v) = video() else { return };
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    dubbing(&mut h);
+    let p = dir().join("depot.detx");
+    h.state_mut().path = Some(p.clone());
+    h.state_mut().run(Cmd::Save, &ctx);
+    h.state_mut().run(Cmd::New, &ctx);
+    assert!(h.state().doc.lines.is_empty());
+    h.state_mut().dropped(&[v.clone(), p.clone()]);
+    settle(&mut h);
+    assert_eq!((h.state().doc.lines.len(), h.state().path.clone()), (2, Some(p)));
+    assert_eq!(h.state().video.as_ref().map(|x| x.source.clone()), Some(v.clone()));
+    assert_eq!(h.state().media_dir().as_deref(), v.parent());
+}
+
+/// La molette n'écrit pas les réglages à chaque cran, mais une fois au repos.
+#[test]
+fn wheel_settings_are_written_once_at_rest() {
+    let mut h = harness(None);
+    h.state_mut().zoom_by(1.25);
+    h.step();
+    assert!(h.state().settings_due.is_some(), "pas encore");
+    std::thread::sleep(Duration::from_millis(1050));
+    h.step();
+    assert!(h.state().settings_due.is_none(), "écrits");
+}
+
+/// Clic sur une phrase de la liste.
+fn click_script(h: &mut H, name: &str, m: Modifiers) {
+    use egui_kittest::kittest::Queryable;
+    let b = h.get_by_label_contains(name).bounding_box().expect("visible");
+    let pos = eframe::egui::Pos2::new(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    use eframe::egui::PointerButton;
+    h.input_mut().modifiers = m;
+    h.input_mut().events.extend([Event::PointerMoved(pos)]);
+    h.step();
+    for pressed in [true, false] {
+        h.input_mut().modifiers = m;
+        h.input_mut().events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: m });
+    }
+    h.step();
+    h.input_mut().modifiers = Modifiers::NONE;
+    h.step();
+}
+
+#[test]
+fn several_lines_are_changed_together() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    let t0 = dubbing(&mut h);
+    h.state_mut().rec.panel = false;
+    let malo = h.state().doc.lines[1].role.clone();
+    h.step();
+    // Ctrl + clic ajoute sans bouger la tête ; Maj + clic prend l'intervalle.
+    let head = h.state().transport.frame();
+    click_script(&mut h, "Tu as entendu ?", Modifiers::COMMAND);
+    assert_eq!(h.state().picked_lines(), [0]);
+    click_script(&mut h, "Rien du tout.", Modifiers::SHIFT);
+    assert_eq!((h.state().picked_lines(), h.state().transport.frame()), (vec![0, 1], head));
+    h.get_by_label("2 phrases choisies");
+    shot(&mut h, "plusieurs-phrases");
+    h.state_mut().run(Cmd::SetRole(malo.clone()), &ctx);
+    assert!(h.state().doc.lines.iter().all(|l| l.role == malo));
+    h.state_mut().run(Cmd::MoveTrack(2), &ctx);
+    assert_eq!(h.state().doc.lines.iter().map(|l| l.track).collect::<Vec<_>>(), [2, 2]);
+    assert_eq!(h.state().picked_lines(), [0, 1], "toujours choisies après un changement de piste");
+    // Décalage en direct, puis abandonné, puis gardé.
+    let loops = h.state().doc.loops.clone();
+    for keep in [false, true] {
+        h.state_mut().run(Cmd::ShiftPicked, &ctx);
+        h.step();
+        h.get_by_label(">").click();
+        h.step();
+        h.step();
+        assert_eq!(h.state().doc.lines.iter().map(|l| l.start()).collect::<Vec<_>>(), [t0 + 51, t0 + 101]);
+        assert_eq!(h.state().picked_lines(), [0, 1]);
+        if keep {
+            shot(&mut h, "decaler-choisies");
+        }
+        h.get_by_label(if keep { "OK" } else { "Annuler" }).click();
+        h.step();
+        h.step();
+        assert!(h.state().dialog.is_none());
+        assert_eq!((h.state().doc.lines[0].start(), h.state().picked_lines()), (t0 + 50 + keep as i64, vec![0, 1]));
+    }
+    assert_eq!(h.state().doc.loops, loops, "le reste ne bouge pas");
+    // Suppr les retire toutes ; une seule annulation les rend.
+    key(&mut h, Key::Delete, Modifiers::NONE);
+    assert!(h.state().doc.lines.is_empty());
+    h.state_mut().run(Cmd::Undo, &ctx);
+    assert_eq!((h.state().doc.lines.len(), h.state().picked_lines().len()), (2, 0));
+}
+
+#[test]
+fn hidden_lines_are_never_changed_together() {
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    dubbing(&mut h);
+    h.step();
+    key(&mut h, Key::A, Modifiers::COMMAND);
+    assert_eq!(h.state().picked_lines(), [0, 1]);
+    h.state_mut().script_text = "entendu".into();
+    h.state_mut().run(Cmd::DeleteLine, &ctx);
+    assert_eq!(h.state().doc.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Rien du tout."]);
+    // Échap, puis un clic simple : plus rien n'est choisi.
+    h.state_mut().script_text.clear();
+    key(&mut h, Key::A, Modifiers::COMMAND);
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().picked_lines().is_empty() && h.state().doc.lines.len() == 1);
+    key(&mut h, Key::A, Modifiers::COMMAND);
+    click_script(&mut h, "Rien du tout.", Modifiers::NONE);
+    assert!(h.state().picked_lines().is_empty());
+}
+
+/// Un signe tiré contre le bord emmène la bande avec lui.
+#[test]
+fn the_band_scrolls_while_a_sign_is_dragged_to_the_edge() {
+    use eframe::egui::{PointerButton, Pos2};
+    let mut h = harness(None);
+    let t0 = dubbing(&mut h);
+    h.state_mut().rec.panel = false;
+    h.state_mut().doc.lines.truncate(1);
+    h.state_mut().settings.zoom = 4.0;
+    h.state_mut().track = 0;
+    h.state_mut().goto(t0 + 50);
+    h.step();
+    let at = |x: f32| Pos2::new(x, 610.0);
+    let end = 1360.0 * 0.25 + 25.0 * 4.0;
+    let send = |h: &mut H, e: Event| {
+        h.input_mut().events.push(e);
+        h.step();
+    };
+    send(&mut h, Event::PointerMoved(at(end)));
+    send(&mut h, Event::PointerButton { pos: at(end), button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    send(&mut h, Event::PointerMoved(at(1350.0)));
+    let (pos, last) = (h.state().transport.pos, h.state().doc.lines[0].last_frame());
+    for _ in 0..10 {
+        h.step();
+    }
+    assert!(h.state().transport.pos > pos + 5.0, "la bande avance sans bouger la souris");
+    assert!(h.state().doc.lines[0].last_frame() > last + 5, "et le signe la suit");
+    send(&mut h, Event::PointerButton { pos: at(1350.0), button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    let pos = h.state().transport.pos;
+    h.step();
+    assert_eq!((h.state().transport.pos, h.state().doc.lines[0].start()), (pos, t0 + 50));
+}
+
+#[test]
+fn preferences_are_sorted_in_tabs() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    h.state_mut().run(Cmd::Prefs, &ctx);
+    h.step();
+    h.step();
+    h.get_by_label("Sombre");
+    shot(&mut h, "prefs-affichage");
+    for (tab, inside, shot_name) in [
+        ("Bande rythmo", "Fond de couleur", "prefs-bande"),
+        ("Écriture", "Demander le rôle à chaque nouvelle phrase", "prefs-ecriture"),
+        ("Image et son", "Afficher l'écran de contrôle au lancement", "prefs-son"),
+        ("Fichiers", "Activer la sauvegarde automatique", "prefs-fichiers"),
+    ] {
+        h.get_by_label(tab).click();
+        for _ in 0..3 {
+            h.step();
+        }
+        h.get_by_label(inside);
+        shot(&mut h, shot_name);
+    }
+    // Un réglage changé dans un onglet survit au passage dans un autre.
+    let was = h.state().settings.ask_role;
+    for l in ["Écriture", "Demander le rôle à chaque nouvelle phrase", "Fichiers", "OK"] {
+        h.get_by_label(l).click();
+        h.step();
+        h.step();
+    }
+    assert!(h.state().dialog.is_none());
+    assert_eq!(h.state().settings.ask_role, !was);
+}
+
+/// Deux fenêtres sur la même image partagent sa texture ; sur deux images, chacune garde la sienne.
+#[test]
+fn windows_share_the_video_picture() {
+    let Some(v) = video() else { return };
+    let mut h = harness(None);
+    open_media(&mut h, &v);
+    h.state_mut().control_screen = true;
+    let ids = |h: &H| [0, 1].map(|k| h.state().textures[k].as_ref().map(|t| (t.0, t.1.id())).unwrap());
+    let t0 = h.state().doc.header.timestamp;
+    for f in [0, 5, 6] {
+        h.state_mut().goto(t0 + f);
+        wait_video(&mut h);
+        h.step();
+        let [a, b] = ids(&h);
+        assert_eq!(a, b, "image {f}");
+    }
+    h.state_mut().settings.main_delay_ms = 400;
+    let ctx = h.ctx.clone();
+    h.state_mut().run(Cmd::PlayPause, &ctx);
+    let (t, mut apart) = (Instant::now(), 0);
+    while t.elapsed() < Duration::from_millis(1500) {
+        h.step();
+        let [a, b] = ids(&h);
+        assert_eq!(a.0 == b.0, a.1 == b.1, "même image, même texture ; sinon deux");
+        apart += (a.0 != b.0) as u32;
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.state_mut().stop();
+    assert!(apart > 0, "le retard sépare les deux écrans");
+}
+
+/// Un travail lent rend la main ; son résultat attend la boîte ouverte, et un nouveau projet l'oublie.
+#[test]
+fn slow_reads_wait_for_their_turn() {
+    let mut h = harness(None);
+    h.state_mut().later(|| 7, |app, n| app.say(format!("reçu {n}")));
+    assert!(h.state().opening());
+    h.state_mut().dialog = Some(crate::dialogs::Dialog::About);
+    std::thread::sleep(Duration::from_millis(50));
+    h.step();
+    assert!(h.state().opening() && h.state().status() != "reçu 7", "une boîte est ouverte");
+    h.state_mut().dialog = None;
+    settle(&mut h);
+    assert_eq!(h.state().status(), "reçu 7");
+    // Un travail qui échoue brutalement ne laisse pas l'attente sans fin.
+    h.state_mut().later(|| panic!("essai"), |_, _: ()| {});
+    settle(&mut h);
+}
+
+fn wait_export(h: &mut H) {
+    let t = Instant::now();
+    while h.state().rec.job.is_some() {
+        assert!(t.elapsed() < Duration::from_secs(60), "export sans fin");
+        std::thread::sleep(Duration::from_millis(10));
+        h.step();
+    }
+}
+
+#[test]
+fn the_movie_is_exported() {
+    use crate::dialogs::Dialog;
+    use crate::movie::{BandAt, Options, Part, Shape, Subtitles, Under};
+    use egui_kittest::kittest::Queryable;
+    let Some(v) = video() else { return };
+    let mut h = harness(None);
+    open_media(&mut h, &v);
+    let ctx = h.ctx.clone();
+    let t0 = dubbing(&mut h);
+    h.state_mut().goto(t0 + 50);
+    record(&mut h, 2.4, 3.0);
+    h.state_mut().rec.panel = false;
+    h.state_mut().run(Cmd::ExportMovie, &ctx);
+    for _ in 0..4 {
+        h.step();
+    }
+    shot(&mut h, "export");
+    assert!(h.state().dialog.is_some(), "{}", h.state().status());
+    h.get_by_label_contains("copiée telle quelle");
+    shot(&mut h, "export");
+    {
+        let Some(Dialog::Movie(f)) = &mut h.state_mut().dialog else { panic!("boîte") };
+        f.opt.band = BandAt::Below;
+        f.part = Part::Passage;
+        f.to = "n'importe quoi".into();
+    }
+    for _ in 0..3 {
+        h.step();
+    }
+    h.get_by_label_contains("n'est pas un timecode");
+    // L'aperçu suit les réglages : film en haut d'une image verticale, bande dessous.
+    if rythmeo_media::movie::can_draw() {
+        for (name, shape) in [("bande", Shape::Film), ("vertical", Shape::Tall)] {
+            let Some(Dialog::Movie(f)) = &mut h.state_mut().dialog else { panic!("boîte") };
+            (f.opt.shape, f.preview.seen) = (shape, None);
+            let t = Instant::now();
+            loop {
+                h.step();
+                let Some(Dialog::Movie(f)) = &h.state().dialog else { panic!("boîte") };
+                if let Some(Ok(p)) = f.preview.seen.as_ref().filter(|_| f.preview.settled(&f.opt)) {
+                    let s = p.size_vec2();
+                    assert_eq!(s.y > s.x, shape == Shape::Tall, "{s:?}");
+                    break;
+                }
+                assert!(t.elapsed() < Duration::from_secs(30), "aperçu : {:?}", f.preview.seen.as_ref().map(|r| r.as_ref().err()));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            shot(&mut h, &format!("export-{name}"));
+        }
+    }
+    h.state_mut().dialog = None;
+
+    let d = dir();
+    let info = |p: &Path| rythmeo_media::probe::probe_video(p).unwrap();
+    // Le cas simple : deux pistes, sous-titres dans le fichier, image intacte.
+    h.state_mut().start_movie(d.join("simple.mp4"), &Options::default(), None, &ctx);
+    h.step();
+    wait_export(&mut h);
+    let (own, simple) = (h.state().video.as_ref().unwrap().info.clone(), info(&d.join("simple.mp4")));
+    assert_eq!((simple.width, simple.height, simple.audio_tracks.len()), (own.width, own.height, 2), "{}", h.state().status());
+    // Tout dans l'image, sur un passage, avec un fichier SRT à côté.
+    if rythmeo_media::movie::can_draw() {
+        for (name, band) in [("sous", BandAt::Below), ("sur", BandAt::Over)] {
+            let o = Options { voices: true, bed: Under::Nothing, subtitles: Subtitles::File, names: true, band, timecode: true, quality: 2, ..Options::default() };
+            h.state_mut().start_movie(d.join(format!("{name}.mp4")), &o, Some((t0 + 25, t0 + 125)), &ctx);
+            wait_export(&mut h);
+            let i = info(&d.join(format!("{name}.mp4")));
+            assert!((99..=101).contains(&i.frames) && i.audio_tracks.len() == 3, "{i:?} {}", h.state().status());
+            assert_eq!(i.height > own.height, band == BandAt::Below);
+            assert_eq!(i.timecode.as_deref(), Some("01:00:01:00"));
+            if let Ok(s) = std::env::var("RYTHMEO_SHOTS") {
+                std::process::Command::new(rythmeo_media::tool("ffmpeg")).args(["-v", "error", "-y", "-ss", "1.4", "-i"]).arg(d.join(format!("{name}.mp4"))).args(["-frames:v", "1"]).arg(Path::new(&s).join(format!("film-{name}.png"))).status().unwrap();
+            }
+        }
+        // Trois secondes de décompte, puis le passage ; image verticale.
+        let o = Options { shape: Shape::Tall, countdown: 3, band: BandAt::Below, subtitles: Subtitles::File, ..Options::default() };
+        h.state_mut().start_movie(d.join("vertical.mp4"), &o, Some((t0 + 25, t0 + 125)), &ctx);
+        wait_export(&mut h);
+        let i = info(&d.join("vertical.mp4"));
+        assert!((174..=176).contains(&i.frames), "{i:?} {}", h.state().status());
+        assert!((i.height as f64 / i.width as f64 - 16.0 / 9.0).abs() < 0.02, "{i:?}");
+        assert_eq!(i.timecode.as_deref(), Some("00:59:58:00"));
+        assert!(std::fs::read_to_string(d.join("vertical.srt")).unwrap().contains("00:00:04,000 --> 00:00:05,000"));
+        if let Ok(s) = std::env::var("RYTHMEO_SHOTS") {
+            for (at, n) in [("1.5", "decompte"), ("4.4", "vertical")] {
+                std::process::Command::new(rythmeo_media::tool("ffmpeg")).args(["-v", "error", "-y", "-ss", at, "-i"]).arg(d.join("vertical.mp4")).args(["-frames:v", "1"]).arg(Path::new(&s).join(format!("film-{n}.png"))).status().unwrap();
+            }
+        }
+        let srt = std::fs::read_to_string(d.join("sous.srt")).unwrap();
+        assert!(srt.contains("00:00:01,000 --> 00:00:02,000\r\nZoé : Tu as entendu ?"), "{srt}");
+    }
+}
+
+#[test]
+fn a_line_is_split_and_joined_from_the_keyboard() {
+    let mut h = harness(None);
+    let t0 = dubbing(&mut h);
+    let ctx = h.ctx.clone();
+    let before = h.state().doc.clone();
+    let both = Modifiers::COMMAND | Modifiers::SHIFT;
+    // Hors de toute phrase : refusé, sans rien changer.
+    h.state_mut().goto(t0 + 10);
+    h.state_mut().run(Cmd::Split, &ctx);
+    assert_eq!(h.state().doc, before);
+    // Une autre piste est choisie : la seule phrase sous la tête est prise quand même.
+    h.state_mut().track = 2;
+    h.state_mut().goto(t0 + 60);
+    key(&mut h, Key::K, both);
+    assert_eq!(h.state().track, 0);
+    let texts = |h: &H| h.state().doc.lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>();
+    assert_eq!(texts(&h), ["Tu as", "entendu ?", "Rien du tout."], "{}", h.state().status());
+    h.state_mut().goto(t0 + 52);
+    key(&mut h, Key::K, Modifiers::COMMAND | Modifiers::ALT);
+    assert_eq!(texts(&h), ["Tu as entendu ?", "Rien du tout."], "{}", h.state().status());
+    h.state_mut().run(Cmd::Undo, &ctx);
+    h.state_mut().run(Cmd::Undo, &ctx);
+    assert_eq!(h.state().doc, before);
+    // Pendant la saisie, le texte se coupe au curseur.
+    h.state_mut().goto(t0 + 60);
+    h.state_mut().run(Cmd::ToggleEdit, &ctx);
+    h.state_mut().place_caret(2, false);
+    key(&mut h, Key::K, both);
+    assert_eq!(texts(&h)[..2], ["Tu", "as entendu ?"]);
+    assert!(h.state().editing.is_none());
+}
+
+#[test]
+fn escape_closes_a_menu() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    h.get_by_label("Phrase").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Scinder à la tête de lecture").is_some());
+    h.press_key(Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Scinder à la tête de lecture").is_none());
+}
+
+#[test]
+fn each_role_gets_its_script() {
+    let mut h = harness(None);
+    dubbing(&mut h);
+    h.state_mut().doc.roles[0].name = "zoé".into(); // Malo
+    h.state_mut().doc.add_role("Muet").unwrap();
+    let Some(crate::dialogs::Dialog::Export { opt, .. }) = Some(crate::dialogs::Dialog::export()) else { unreachable!() };
+    let f = h.state().role_scripts(&opt);
+    assert_eq!(f.len(), 2, "un rôle sans phrase n'a pas de script");
+    assert!(f[0].0.ends_with(" - SCRIPT - zoé.rtf") && f[1].0.ends_with(" - SCRIPT - Zoé (2).rtf"), "{} {}", f[0].0, f[1].0);
+    assert!(f[1].1.contains("Tu as entendu") && !f[1].1.contains("Rien du tout"));
+}
+
+#[test]
+fn the_band_takes_the_chosen_style() {
+    use crate::rythmo::{Style, STYLES};
+    let mut h = harness(None);
+    dubbing(&mut h);
+    h.state_mut().settings.follow_system = false;
+    h.state_mut().goto(60);
+    for (name, back, bar, width) in STYLES {
+        h.state_mut().settings.band = Style { back, bar, width, sync: 0.5 };
+        for _ in 0..3 {
+            h.step();
+        }
+        shot(&mut h, &format!("bande-{}", name.replace(' ', "-")));
+        assert!(!h.state().band_style().murky(), "{name}");
+    }
+    assert!(h.state().band_style().dark(false), "fond noir : textes clairs, même en apparence claire");
+    // Le contraste renforcé garde son fond ; un réglage abîmé ne perd pas la barre.
+    h.state_mut().settings.contrast = true;
+    assert_eq!(h.state().band_style().back, None);
+    h.state_mut().settings.band.sync = 7.0;
+    assert_eq!(h.state().band_style().sync, 0.75);
+}
+
+#[test]
+fn a_mouth_sign_goes_inside_a_line() {
+    let mut h = harness(None);
+    let t0 = dubbing(&mut h);
+    h.state_mut().goto(60);
+    let ctx = h.ctx.clone();
+    let before = h.state().doc.lines[0].signs.len();
+    h.state_mut().run(Cmd::Sign(crate::views::SIGNS[4].0), &ctx);
+    assert!(h.state().doc.lines[0].signs.len() == before + 1 && h.state().doc.lines[0].signs.iter().any(|s| s.frame == t0 + 60), "{}", h.state().status());
+    // Un signe qui commence une phrase est refusé, et dit pourquoi.
+    h.state_mut().run(Cmd::Sign(SignKind::InOpen), &ctx);
+    assert_eq!(h.state().doc.lines.len(), 2);
+    assert!(h.state().status().contains("touches 4 à 9"), "{}", h.state().status());
 }

@@ -13,13 +13,32 @@ pub struct Settings {
     pub main_delay_ms: i32,
     /// Retard du son ajouté à celui qu'annonce la carte son.
     pub audio_latency_ms: u32,
+    /// Sortie son choisie ; celle de l'ordinateur sinon.
+    pub output_name: Option<String>,
+    /// Timecode externe : MIDI ou entrée son, et laquelle.
+    pub sync_midi: bool,
+    pub sync_port: Option<String>,
+    pub sync_input: Option<String>,
+    pub sync_channel: usize,
+    /// Langues de l'export TTAL.
+    pub ttal_lang: String,
+    pub ttal_original: String,
     pub dark: bool,
+    /// Clair ou sombre comme l'ordinateur ; `dark` ne sert plus alors qu'à défaut.
+    pub dark_auto: bool,
+    /// Suivre le contraste, les animations et la taille du texte réglés sur l'ordinateur.
+    pub follow_system: bool,
+    /// Souligner les mots inconnus du correcteur du système.
+    pub spell: bool,
     /// Agrandissement de toute l'interface, de 1 à 2.
     pub ui_scale: f32,
     /// Traits plus épais sur la bande, aucun rôle estompé.
     pub contrast: bool,
     /// Au lancement sans fichier, rouvrir le projet le plus récent.
     pub reopen_last: bool,
+    /// Vue d'ensemble du film et barre de signes, au-dessus de la bande.
+    pub overview: bool,
+    pub sign_bar: bool,
     pub zoom: f32,
     pub volume: f32,
     pub high_quality: bool,
@@ -50,6 +69,12 @@ pub struct Settings {
     pub mic_latency_ms: i32,
     /// Son du film pendant une prise : 0 VO, 1 VI, 2 rien.
     pub rec_listen: u8,
+    /// Son du film pendant une répétition, avec les mêmes valeurs.
+    pub rehearse_listen: u8,
+    /// Phrases enregistrées à l'heure, pour estimer la durée d'une séance.
+    pub plan_rate: u32,
+    /// Réplique suivante annoncée sur l'écran comédien.
+    pub actor_next: bool,
     /// Entendre les voix retenues des autres rôles pendant une prise.
     pub rec_others: bool,
     pub rec_countdown: bool,
@@ -59,6 +84,10 @@ pub struct Settings {
     pub rec_repeat: bool,
     /// Amener les voix à −16 LUFS à l'écoute et à l'export.
     pub rec_level: bool,
+    /// Allure de la bande rythmo.
+    pub band: crate::rythmo::Style,
+    /// Derniers réglages de l'export vidéo.
+    pub movie: crate::movie::Options,
     /// Entendre les voix retenues pendant la lecture.
     pub hear_takes: bool,
     /// Serveur de test de DDD, dans une version de développement ; vide : le vrai site.
@@ -88,9 +117,14 @@ impl Default for Settings {
             control_screen_at_start: false,
             main_delay_ms: 0,
             dark: true,
+            dark_auto: false,
+            follow_system: true,
+            spell: true,
             ui_scale: 1.0,
             contrast: false,
             reopen_last: false,
+            overview: true,
+            sign_bar: true,
             zoom: 6.0,
             volume: 1.0,
             high_quality: false,
@@ -105,6 +139,13 @@ impl Default for Settings {
             updates_asked: false,
             last_update_check: 0,
             audio_latency_ms: 0,
+            output_name: None,
+            sync_midi: false,
+            sync_port: None,
+            sync_input: None,
+            sync_channel: 0,
+            ttal_lang: "fr".into(),
+            ttal_original: "en".into(),
             skip_version: None,
             actor_image: true,
             actor_zoom: 1.6,
@@ -113,12 +154,17 @@ impl Default for Settings {
             mic_channel: 0,
             mic_latency_ms: 0,
             rec_listen: 1,
+            rehearse_listen: 0,
+            plan_rate: 60,
+            actor_next: true,
             rec_others: true,
             rec_countdown: true,
             rec_beep: true,
             rec_preroll: 2.0,
             rec_repeat: false,
             rec_level: false,
+            band: Default::default(),
+            movie: Default::default(),
             hear_takes: true,
             #[cfg(debug_assertions)]
             ddd_site: String::new(),
@@ -130,6 +176,13 @@ impl Default for Settings {
             keys: Default::default(),
         }
     }
+}
+
+/// Dernier échec d'écriture des réglages, à dire une fois.
+static ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn take_error() -> Option<String> {
+    ERROR.lock().unwrap().take()
 }
 
 impl Settings {
@@ -214,13 +267,20 @@ impl Settings {
     }
 
     pub fn load() -> Self {
-        std::fs::read(Self::file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        let Ok(b) = std::fs::read(Self::file()) else { return Self::default() };
+        serde_json::from_slice(&b).unwrap_or_else(|_| {
+            // Illisible : mis de côté avant que des réglages neufs le remplacent.
+            let _ = std::fs::rename(Self::file(), Self::file().with_extension("abime.json"));
+            Self::default()
+        })
     }
 
     pub fn save(&self) {
         let _ = std::fs::create_dir_all(data_dir());
         if let Ok(s) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(Self::file(), s);
+            if let Err(e) = crate::files::write_atomic(&Self::file(), &s) {
+                *ERROR.lock().unwrap() = Some(e);
+            }
         }
     }
 

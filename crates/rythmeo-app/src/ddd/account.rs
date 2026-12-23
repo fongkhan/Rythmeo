@@ -213,7 +213,10 @@ impl App {
         match &self.ddd.account.login {
             Login::No => {
                 ui.label("La connexion à DDD est facultative : Rythmeo fonctionne entièrement sans elle.");
-                ui.weak("Elle demande un compte DDD avec l'offre Studio, Pro ou Bêta Studio. Le mot de passe se tape dans le navigateur, jamais dans Rythmeo.");
+                crate::views::note(ui, "Elle demande un compte DDD avec l'offre Studio, Pro ou Bêta Studio. Le mot de passe se tape dans le navigateur, jamais dans Rythmeo.");
+                if ui.link("Pas encore de compte ? En créer un sur le site de DDD").clicked() {
+                    let _ = open::that(format!("{}/signup", self.settings.ddd_site()));
+                }
                 ui.add_space(8.0);
                 #[cfg(debug_assertions)]
                 {
@@ -224,11 +227,11 @@ impl App {
                 ui.label(format!("Site : {}", rythmeo_ddd::SITE));
                 egui::CollapsingHeader::new("Proxy").id_salt("ddd_proxy").show(ui, |ui| {
                     ui.add(egui::TextEdit::singleline(&mut f.proxy).hint_text("http://proxy:3128").desired_width(400.0));
-                    ui.weak("Laissez vide sans proxy. Un proxy avec nom et mot de passe n'est pas pris en charge.");
+                    crate::views::note(ui, "Laissez vide sans proxy. Un proxy avec nom et mot de passe n'est pas pris en charge.");
                 });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Se connecter").clicked() {
+                    if ui.add(crate::views::primary("Se connecter")).clicked() {
                         self.start_login(f);
                     }
                     cancel = ui.button("Fermer").clicked();
@@ -251,7 +254,7 @@ impl App {
                         let _ = open::that(uri);
                     }
                 } else {
-                    ui.weak(format!("La page annoncée n'est pas celle du site : Rythmeo ne l'ouvre pas. ({uri})"));
+                    crate::views::note(ui, format!("La page annoncée n'est pas celle du site : Rythmeo ne l'ouvre pas. ({uri})"));
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -348,7 +351,7 @@ impl App {
         ui.label(format!("Compte : {}", self.settings.ddd_account));
         ui.label(format!("Site : {}", self.settings.ddd_site()));
         if self.ddd.account.forgetful {
-            ui.weak("Cet ordinateur n'a pas de trousseau : la connexion s'oubliera à la fermeture de Rythmeo.");
+            crate::views::note(ui, "Cet ordinateur n'a pas de trousseau : la connexion s'oubliera à la fermeture de Rythmeo.");
         }
         match &self.ddd.account.info {
             Some(plan) => {
@@ -398,7 +401,7 @@ impl App {
                 ui.separator();
                 ui.checkbox(cache, "Effacer aussi les résultats gardés sur cet ordinateur");
                 ui.checkbox(remote, "Effacer aussi mes envois et mes traitements gardés sur DDD");
-                ui.weak("Les vidéos déjà créées dans vos projets DDD y restent.");
+                crate::views::note(ui, "Les vidéos déjà créées dans vos projets DDD y restent.");
                 let (cache, remote) = (*cache, *remote);
                 let mut go = None;
                 ui.horizontal(|ui| {

@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Rythmeo
+GenericName=Bande rythmo
+GenericName[en]=Dubbing rhythm band
+Comment=Détection et bande rythmo pour le doublage
+Comment[en]=Dubbing detection and rhythm band
+Exec=rythmeo %f
+Icon=io.github.fongkhan.Rythmeo
+Terminal=false
+Categories=AudioVideo;Video;
+Keywords=doublage;rythmo;detx;Cappella;dubbing;
+MimeType=application/x-detx;
+StartupWMClass=io.github.fongkhan.Rythmeo

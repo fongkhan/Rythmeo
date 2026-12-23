@@ -13,6 +13,14 @@ Une seule prise est retenue par rôle et par instant.
 Une phrase déplacée entière emmène ses prises, et Annuler les ramène. Une prise de boucle ne bouge que si toutes ses phrases bougent
 ensemble. Ces déplacements ne s'écrivent qu'avec le document : s'il est fermé sans être enregistré, les prises restent à leur place.
 
+## Voix libre
+
+Une voix libre ne dépend d'aucune phrase : elle part de la tête de lecture et dure jusqu'à l'arrêt. Elle peut porter un rôle, ou aucun.
+Elle reste à sa place dans le film quand des phrases bougent, quand la rythmo est décalée ou quand on suit un nouveau montage.
+Toutes les voix libres sont listées ensemble, et chacune se retient à part. Elles s'entendent à la lecture et s'exportent avec les autres,
+sur une piste à elles. Elles ne comptent pas dans l'avancement, et DDD ne les analyse pas : il n'y a pas de texte à comparer.
+Un Rythmeo plus ancien lit le reste du fichier `.prises`, mais ne sait pas présenter ces voix.
+
 ## Bases
 
 Deux bases SQLite au même format :

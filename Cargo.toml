@@ -3,10 +3,17 @@ resolver = "2"
 members = ["crates/rythmeo-core", "crates/rythmeo-media", "crates/rythmeo-ddd", "crates/rythmeo-app"]
 
 [workspace.package]
-version = "0.11.0"
+version = "0.12.0"
 edition = "2021"
 license = "GPL-3.0-only"
 repository = "https://github.com/fongkhan/Rythmeo"
+
+[workspace.lints.clippy]
+# Des types écrits là où ils servent se lisent mieux qu'un nom de plus.
+type_complexity = "allow"
+# Une boîte de dialogue à la fois : la taille de la plus grande ne compte pas.
+large_enum_variant = "allow"
+single_range_in_vec_init = "allow"
 
 [profile.dev.package."*"]
 opt-level = 2

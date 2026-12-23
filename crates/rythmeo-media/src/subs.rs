@@ -4,7 +4,7 @@ use crate::command;
 use std::path::Path;
 
 /// Formats lus directement, sans FFmpeg.
-pub const PLAIN: &[&str] = &["srt", "ass", "ssa", "vtt"];
+pub const PLAIN: &[&str] = &["srt", "ass", "ssa", "vtt", "ttal"];
 
 /// Contenu ASS de la première piste de sous-titres.
 pub fn extract(path: &Path) -> Result<Vec<u8>, String> {

@@ -194,7 +194,7 @@ impl App {
         if let Some(t) = self.video.as_ref().filter(|v| v.info.audio_tracks.len() > 1).and_then(|v| v.info.audio_tracks.get(track)) {
             ui.label(format!("{t} (menu Audio pour en changer)"));
         }
-        ui.weak("Seul le son part vers DDD, sans nom ni métadonnées. Il y est effacé à la fin du traitement ; les résultats, au bout de 72 h. Ici, ils restent dans le cache.");
+        crate::views::note(ui, "Seul le son part vers DDD, sans nom ni métadonnées. Il y est effacé à la fin du traitement ; les résultats, au bout de 72 h. Ici, ils restent dans le cache.");
         if !sound {
             ui.colored_label(ui.visuals().warn_fg_color, "Cette vidéo n'a pas de son.");
             return close_button(ui);
@@ -206,7 +206,7 @@ impl App {
         };
         let shown: Vec<Kind> = Kind::ALL.into_iter().filter(|k| self.work_shown(*k, &media, track)).collect();
         if shown.is_empty() {
-            ui.weak("DDD ne propose aucun traitement pour l'instant.");
+            crate::views::note(ui, "DDD ne propose aucun traitement pour l'instant.");
         }
         for kind in shown {
             ui.separator();
@@ -245,10 +245,10 @@ impl App {
                 }
                 match &offer {
                     None => {
-                        ui.weak("…");
+                        crate::views::note(ui, "…");
                     }
                     Some(o) if duration > o.max_s => {
-                        ui.weak(format!("Film trop long : {} au plus.", works::minutes(o.max_s as u64)));
+                        crate::views::note(ui, format!("Film trop long : {} au plus.", works::minutes(o.max_s as u64)));
                     }
                     Some(o) => {
                         if ui.button("Lancer").clicked() {
@@ -256,7 +256,7 @@ impl App {
                         }
                         let time = if o.cost > 0.0 { format!(", environ {} de calcul", works::minutes((o.cost * duration) as u64)) } else { String::new() };
                         let engine = if o.fallback { ", moteur simplifié" } else { "" };
-                        ui.weak(format!("{} min du quota{time}{engine}", super::decimal(duration / 60.0 * o.weight, 1)));
+                        crate::views::note(ui, format!("{} min du quota{time}{engine}", super::decimal(duration / 60.0 * o.weight, 1)));
                     }
                 }
             });
@@ -333,7 +333,7 @@ impl App {
                     return;
                 }
                 if self.ddd.works.found.fallback {
-                    ui.weak("Faite par le moteur simplifié, de moindre qualité.");
+                    crate::views::note(ui, "Faite par le moteur simplifié, de moindre qualité.");
                 }
                 let mut pick = None;
                 ui.horizontal(|ui| {

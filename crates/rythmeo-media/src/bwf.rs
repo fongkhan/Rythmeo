@@ -35,7 +35,7 @@ fn read<R: Read + Seek>(f: &mut R) -> Option<f64> {
             }
             _ => {}
         }
-        f.seek(SeekFrom::Start(start as u64 + (len + (len & 1)) as u64)).ok()?;
+        f.seek(SeekFrom::Start(start + (len + (len & 1)) as u64)).ok()?;
     }
     let rate = rate.filter(|r| *r > 0)?;
     Some(reference? as f64 / rate as f64)

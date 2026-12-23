@@ -64,13 +64,13 @@ impl Row {
         match self {
             Row::Hidden => false,
             Row::Text(t) => {
-                ui.weak(t).on_hover_text("Analyse de DDD, à titre d'aide");
+                crate::views::note(ui, t).on_hover_text("Analyse de DDD, à titre d'aide");
                 false
             }
             Row::Running(t) => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.weak(t);
+                    crate::views::note(ui, t);
                 });
                 false
             }
@@ -122,6 +122,9 @@ fn lines_of(t: &Take) -> Vec<(f64, f64)> {
 
 /// Lignes qui restent à analyser, sans celles que DDD refuserait.
 fn missing(t: &Take, note: Option<&Note>) -> Vec<(f64, f64)> {
+    if t.is_free() {
+        return Vec::new();
+    }
     let known = match note {
         Some(Note::Lines { lignes }) => in_place(t, lignes.clone()),
         _ => Vec::new(),
@@ -195,6 +198,10 @@ impl App {
 
     pub fn analysis_of(&self, id: &str) -> Row {
         let Some(t) = self.rec.takes.iter().find(|t| t.id == id) else { return Row::Hidden };
+        // Une voix libre ne dit aucune phrase : rien à comparer.
+        if t.is_free() {
+            return Row::Hidden;
+        }
         let note = self.rec.analyses.get(id);
         let text = note.map(|n| describe(n, t));
         let left = missing(t, note).len();
@@ -371,12 +378,10 @@ impl App {
                         self.withdraw_consent(&n);
                     }
                 }
-                Some(n) => {
-                    if ui.small_button("Donner l'accord…").clicked() {
-                        self.open_dialog_window(Dialog::DddConsent { take: None, name: n, known: true });
-                    }
+                Some(n) if ui.small_button("Donner l'accord…").clicked() => {
+                    self.open_dialog_window(Dialog::DddConsent { take: None, name: n, known: true });
                 }
-                None => {}
+                _ => {}
             }
         });
         let mut on = self.settings.ddd_auto_analyse;
@@ -402,7 +407,7 @@ impl App {
             });
         }
         ui.label("La prise part vers DDD pour être analysée, puis elle y est effacée.");
-        ui.weak("L'accord est celui de la personne dont la voix est enregistrée. Il est demandé une fois à chacune, et se retire à tout moment dans le panneau des voix ou dans Compte DDD.");
+        crate::views::note(ui, "L'accord est celui de la personne dont la voix est enregistrée. Il est demandé une fois à chacune, et se retire à tout moment dans le panneau des voix ou dans Compte DDD.");
         ui.add_space(8.0);
         let mut answer = Answer::None;
         ui.horizontal(|ui| {
@@ -433,7 +438,7 @@ impl App {
                 }
             });
         }
-        ui.weak("Ce nom reste sur cet ordinateur et avec les prises. Il sert à demander à chacun son accord avant d'analyser sa voix.");
+        crate::views::note(ui, "Ce nom reste sur cet ordinateur et avec les prises. Il sert à demander à chacun son accord avant d'analyser sa voix.");
         let tidy = tidy(name);
         let ask = self.settings.ddd_auto_analyse && !tidy.is_empty() && !self.agreed(&tidy);
         if ask {

@@ -277,7 +277,7 @@ fn request(c: &Value, origin: &str) -> Request<'static> {
     let path = fill(&json!(q["chemin"].as_str().unwrap_or("/api/v1/videos/1").trim_start_matches("/api/v1")), origin);
     let mut r = Request::new(method, path.as_str().unwrap().to_string());
     if let Some(k) = q["entetes"]["Idempotency-Key"].as_str() {
-        r.headers.push(("Idempotency-Key".into(), k.into()));
+        r.headers.push(("Idempotency-Key", k.into()));
     }
     if q["json"].is_object() {
         r.body = Body::Json(fill(&q["json"], origin));

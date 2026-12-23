@@ -1,10 +1,19 @@
 //! Vérification de la rythmo (F4) : les erreurs de l'original, puis ce qui mérite un coup d'œil.
 
-use crate::model::Document;
+use crate::model::{Document, Line};
+use crate::Rate;
 
 /// Débit au-delà duquel un texte est difficile à dire, en caractères par seconde.
 /// Sur un projet professionnel, la moitié des phrases sont sous 14 et une sur cent dépasse 25.
 pub const FAST: f64 = 25.0;
+
+/// Caractères par seconde d'une phrase difficile à dire, sinon rien.
+/// Une réaction n'a pas de texte à dire, et une phrase ouverte pas encore de durée.
+pub fn too_fast(l: &Line, rate: Rate) -> Option<u32> {
+    let seconds = rate.seconds(l.last_frame() - l.start());
+    let n = l.clean_text().chars().count() as f64 / seconds;
+    (!l.reac && !l.is_open() && seconds > 0.0 && n > FAST).then_some(n.round() as u32)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
@@ -16,6 +25,8 @@ pub enum Kind {
     SameRole(String),
     /// Avant la première boucle.
     NoLoop,
+    /// Mot que le correcteur du système ne connaît pas.
+    Unknown(String),
     /// Rôle qui ne parle jamais.
     UnusedRole(String),
 }
@@ -50,6 +61,7 @@ impl Problem {
             Kind::Fast(n) => format!("Texte rapide : {n} caractères par seconde."),
             Kind::SameRole(name) => format!("{name} a deux phrases en même temps."),
             Kind::NoLoop => "Phrase placée avant la première boucle.".into(),
+            Kind::Unknown(word) => format!("Mot inconnu : « {word} »."),
             Kind::UnusedRole(name) => format!("Le rôle « {name} » ne parle jamais."),
         }
     }
@@ -66,13 +78,8 @@ pub fn verify(doc: &Document) -> Vec<Problem> {
     let first_loop = doc.loops.iter().map(|l| l.frame).min();
     for (i, l) in doc.lines.iter().enumerate() {
         let mut note = |kind| notes.push(Problem { line: Some(i), frame: l.start(), kind });
-        let seconds = doc.rate.seconds(l.last_frame() - l.start());
-        // Une réaction n'a pas de texte à dire, et une phrase ouverte pas encore de durée.
-        if !l.reac && !l.is_open() && seconds > 0.0 {
-            let rate = l.clean_text().chars().count() as f64 / seconds;
-            if rate > FAST {
-                note(Kind::Fast(rate.round() as u32));
-            }
+        if let Some(n) = too_fast(l, doc.rate) {
+            note(Kind::Fast(n));
         }
         if let Some(r) = doc.role_of(l) {
             // Les phrases sont triées par début.

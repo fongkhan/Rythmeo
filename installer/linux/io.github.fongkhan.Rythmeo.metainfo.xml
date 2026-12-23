@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.fongkhan.Rythmeo</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>Rythmeo</name>
+  <summary>Rhythm band for dubbing</summary>
+  <summary xml:lang="fr">Bande rythmo pour le doublage</summary>
+  <developer id="io.github.fongkhan"><name>fongkhan</name></developer>
+  <description>
+    <p>Rythmeo scrolls the lines of a film under its picture, in time with the lips, so that actors can dub it. It reads and writes the .detx files of Cappella. The interface is in French.</p>
+    <p xml:lang="fr">Rythmeo fait défiler les répliques d'un film sous l'image, au rythme des lèvres, pour que les comédiens le doublent. Il lit et écrit les fichiers .detx de Cappella.</p>
+    <ul>
+      <li>Detection: signs, loops, cuts and reactions, straight from the keyboard</li>
+      <li xml:lang="fr">Détection : signes, boucles, plans et réactions, au clavier</li>
+      <li>Voice recording, with takes, rehearsal and a screen for the actor</li>
+      <li xml:lang="fr">Enregistrement des voix, avec prises, répétition et écran du comédien</li>
+      <li>Script, cross table, subtitles and TTAL export</li>
+      <li xml:lang="fr">Export du script, du croisillé, des sous-titres et du TTAL</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.fongkhan.Rythmeo.desktop</launchable>
+  <url type="homepage">https://rythmeo.fongkhan.com</url>
+  <url type="bugtracker">https://github.com/fongkhan/Rythmeo/issues</url>
+  <url type="vcs-browser">https://github.com/fongkhan/Rythmeo</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://rythmeo.fongkhan.com/detection.webp</image>
+      <caption>Detection, sign by sign</caption>
+      <caption xml:lang="fr">La détection, signe par signe</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://rythmeo.fongkhan.com/voix.webp</image>
+      <caption>Voice recording</caption>
+      <caption xml:lang="fr">L'enregistrement des voix</caption>
+    </screenshot>
+  </screenshots>
+  <branding>
+    <color type="primary" scheme_preference="light">#9fc6e4</color>
+    <color type="primary" scheme_preference="dark">#0f2f49</color>
+  </branding>
+  <content_rating type="oars-1.1"/>
+  <provides>
+    <binary>rythmeo</binary>
+    <mediatype>application/x-detx</mediatype>
+  </provides>
+  <recommends>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </recommends>
+  <requires>
+    <display_length compare="ge">800</display_length>
+  </requires>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

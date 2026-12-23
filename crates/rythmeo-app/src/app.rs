@@ -2,10 +2,11 @@
 
 use crate::command::{self, Cmd};
 use crate::ddd::Heard;
+use crate::typing::Editing;
 use crate::dialogs::{Dialog, RoleThen};
 use crate::settings::Settings;
 use crate::transport::Transport;
-use crate::{files, rythmo, updates};
+use crate::{files, native, rythmo, updates};
 use rythmeo_core::{edit::History, search::Query, Document, Line, SignKind, TRACKS};
 use rythmeo_media::{audio::AudioOut, shots, source, video::VideoPlayer, wave::Wave};
 use rythmeo_ddd::works::Passage;
@@ -14,14 +15,6 @@ use std::collections::HashSet;
 use crate::monitors::{self, Monitor};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-
-/// Saisie de texte en cours sur une phrase.
-pub struct Editing {
-    pub line: usize,
-    pub caret: usize,
-    pub sel: usize,
-    before: Document,
-}
 
 /// Touche maintenue : réaction en cours d'enregistrement ou vitesse temporaire.
 pub struct Hold {
@@ -38,6 +31,9 @@ pub struct Actor {
     pub shown: u32,
 }
 
+/// Suite d'un travail fait hors de la fenêtre.
+pub type Finish = Box<dyn FnOnce(&mut App) + Send>;
+
 pub struct App {
     pub doc: Document,
     pub history: History,
@@ -50,6 +46,22 @@ pub struct App {
     sound_retry: Option<Instant>,
     /// Vrai une fois l'absence de son signalée.
     sound_said: bool,
+    /// Sortie qui n'a pas répondu : quand, et le réglage d'alors. On lit sans son en attendant.
+    sound_dead: Option<(Instant, Option<String>)>,
+    /// Réglages de l'ordinateur, relus de temps en temps, et son mode sombre.
+    system: (Instant, native::Prefs),
+    system_dark: bool,
+    pub speller: std::cell::RefCell<native::Speller>,
+    pub voice: native::Voice,
+    /// Commande choisie dans une boîte, à lancer une fois celle-ci fermée.
+    pub chosen: Option<Cmd>,
+    /// Dernier fichier enregistré ou exporté.
+    pub last_file: Option<PathBuf>,
+    /// Fichier que le dernier message propose d'ouvrir.
+    pub to_open: Option<PathBuf>,
+    /// Écran gardé allumé, et long travail en cours.
+    awake: bool,
+    working: bool,
     pub audio_file: Option<PathBuf>,
     pub audio_ref: Option<f64>,
     /// Vrai : on écoute le fichier audio associé (VI) ; faux : le son de la vidéo (VO).
@@ -89,10 +101,24 @@ pub struct App {
     pub repeat: Option<(i64, i64)>,
     /// Image où une réécoute s'arrête.
     play_until: Option<i64>,
+    /// Où ramener la tête à la fin d'une courte écoute.
+    back_to: Option<i64>,
     /// Phrases montrées dans le script.
     pub script_filter: crate::views::ScriptFilter,
+    /// Texte que les phrases montrées contiennent.
+    pub script_text: String,
+    /// Phrases choisies ensemble dans la liste : piste et début.
+    pub picked: HashSet<(u8, i64)>,
+    /// Dernière phrase choisie, d'où part Maj + clic.
+    pub pick_from: Option<(u8, i64)>,
+    /// Travaux menés hors de la fenêtre : ce qu'il restera à faire de leur résultat (voir `later`).
+    pub waiting: Vec<std::sync::mpsc::Receiver<Finish>>,
+    /// Change à chaque média demandé : une copie examinée trop tard ne remplace pas la vidéo suivante.
+    pub media_turn: u64,
     pub textures: [Option<(i64, egui::TextureHandle)>; 3],
     pub last_autosave: Instant,
+    /// Quand écrire les réglages changés à la molette.
+    pub settings_due: Option<Instant>,
     /// Phrase copiée ou coupée, document d'où elle vient et envoi à DDD de celui-ci.
     pub clip: Option<(Line, u64, Option<String>)>,
     /// Change à chaque document ouvert.
@@ -103,6 +129,12 @@ pub struct App {
     /// Fichiers récents présents, vérifiés il y a peu : (quand, liste vérifiée, présents).
     pub recent_seen: std::cell::RefCell<Option<(Instant, Vec<PathBuf>, Vec<bool>)>>,
     status: (String, Instant),
+    /// Derniers messages, du plus ancien au plus récent.
+    pub messages: std::collections::VecDeque<String>,
+    /// Station audio suivie.
+    pub chase: Option<crate::sync::Chase>,
+    /// Nouveau montage en cours de comparaison.
+    pub recut: Option<Recut>,
     pub(crate) keys: Vec<Event>,
     key_repeat: bool,
     last_key: Option<Key>,
@@ -127,6 +159,18 @@ pub struct App {
     pub heard: crate::ddd::Heard,
 }
 
+/// Le mot désigné par une faute.
+pub fn word(text: &str, m: native::Miss) -> String {
+    text.chars().skip(m.from).take(m.to - m.from).collect()
+}
+
+/// Comparaison de deux montages : leurs sons, puis les scènes retrouvées.
+pub struct Recut {
+    path: PathBuf,
+    waves: Option<(Wave, Wave)>,
+    found: Option<std::sync::mpsc::Receiver<Vec<rythmeo_media::conform::Scene>>>,
+}
+
 /// Fichier à ouvrir au lancement : celui qu'on donne, sinon le dernier projet si on l'a demandé et qu'il existe encore.
 pub fn start_file(file: Option<PathBuf>, s: &Settings) -> Option<PathBuf> {
     file.or_else(|| s.recent.first().filter(|p| s.reopen_last && p.is_file()).cloned())
@@ -148,6 +192,19 @@ impl App {
             audio: None,
             sound_retry: None,
             sound_said: false,
+            sound_dead: None,
+            system: (Instant::now(), native::prefs()),
+            system_dark: settings.dark,
+            speller: Default::default(),
+            voice: Default::default(),
+            chosen: None,
+            last_file: None,
+            to_open: None,
+            script_text: String::new(),
+            picked: Default::default(),
+            pick_from: None,
+            awake: false,
+            working: false,
             audio_file: None,
             audio_ref: None,
             vi: false,
@@ -178,15 +235,22 @@ impl App {
             finding: false,
             repeat: None,
             play_until: None,
+            back_to: None,
             script_filter: Default::default(),
+            waiting: Vec::new(),
+            media_turn: 0,
             textures: [None, None, None],
             last_autosave: Instant::now(),
+            settings_due: None,
             clip: None,
             doc_number: 0,
             drag: None,
             drag_line: None,
             recent_seen: Default::default(),
             status: (String::new(), Instant::now()),
+            messages: Default::default(),
+            chase: None,
+            recut: None,
             keys: Vec::new(),
             key_repeat: false,
             last_key: None,
@@ -228,14 +292,138 @@ impl App {
     }
 
     pub fn opening(&self) -> bool {
-        self.pending.is_some() || self.opening_media.is_some()
+        self.pending.is_some() || self.opening_media.is_some() || !self.waiting.is_empty()
+    }
+
+    /// Fait `work` hors de la fenêtre, puis `then` avec son résultat : lire un média peut prendre du temps.
+    pub fn later<T: Send + 'static>(&mut self, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut App, T) + Send + 'static) {
+        let (tx, rx) = std::sync::mpsc::channel::<Finish>();
+        std::thread::spawn(move || {
+            let r = work();
+            let _ = tx.send(Box::new(move |app| then(app, r)));
+        });
+        self.waiting.push(rx);
+    }
+
+    /// Un résultat à la fois, et jamais par-dessus une boîte ouverte ni pendant une prise.
+    fn poll_waiting(&mut self) {
+        use std::sync::mpsc::TryRecvError::*;
+        if self.dialog.is_some() || self.rec.busy() {
+            return;
+        }
+        for i in 0..self.waiting.len() {
+            match self.waiting[i].try_recv() {
+                Err(Empty) => {}
+                Err(Disconnected) => {
+                    self.waiting.remove(i);
+                    return;
+                }
+                Ok(then) => {
+                    self.waiting.remove(i);
+                    return then(self);
+                }
+            }
+        }
     }
 
     pub fn say(&mut self, s: impl Into<String>) {
         self.status = (s.into(), Instant::now());
+        self.to_open = None;
+        if self.messages.back() != Some(&self.status.0) {
+            self.messages.push_back(self.status.0.clone());
+        }
+        if self.messages.len() > 30 {
+            self.messages.pop_front();
+        }
     }
     pub fn status(&self) -> &str {
-        if self.status.1.elapsed() < Duration::from_secs(6) { &self.status.0 } else { "" }
+        &self.status.0
+    }
+    /// Un message lu, ou resté six secondes, s'efface au geste suivant : jamais sans que personne l'ait vu.
+    fn clear_status(&mut self, ctx: &egui::Context) {
+        let gesture = !self.keys.is_empty() || ctx.input(|i| i.pointer.any_pressed());
+        if gesture && self.status.1.elapsed() >= Duration::from_secs(6) {
+            self.status.0.clear();
+        }
+    }
+    #[cfg(test)]
+    pub fn age_status(&mut self, by: Duration) {
+        self.status.1 -= by;
+    }
+
+    fn pick_recut(&mut self) {
+        if self.doc.lines.is_empty() || self.video.is_none() {
+            return self.say("Ouvrez d'abord le projet et sa vidéo actuelle.");
+        }
+        if let Some(p) = files::pick_video(self.media_dir()) {
+            self.start_recut(&p);
+        }
+    }
+
+    /// Compare le son de la vidéo actuelle à celui de `path`.
+    pub fn start_recut(&mut self, path: &std::path::Path) {
+        let Some(old) = self.video.as_ref().map(|v| v.path.clone()) else { return };
+        match Wave::start(&old, 0).and_then(|a| Ok((a, Wave::start(path, 0)?))) {
+            Ok(waves) => {
+                self.say("Comparaison des deux montages…");
+                self.recut = Some(Recut { path: path.to_path_buf(), waves: Some(waves), found: None });
+            }
+            Err(e) => self.say(e),
+        }
+    }
+
+    fn poll_recut(&mut self) {
+        let Some(mut r) = self.recut.take() else { return };
+        if r.waves.as_ref().is_some_and(|(a, b)| a.done() && b.done()) {
+            let (a, b) = r.waves.take().map(|(a, b)| (a.peaks(), b.peaks())).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(rythmeo_media::conform::scenes(&a, &b));
+            });
+            r.found = Some(rx);
+        }
+        match r.found.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            None => self.recut = Some(r),
+            Some(s) if s.is_empty() => self.say("Aucune scène commune n'a été trouvée : les deux vidéos ont-elles le même son ?"),
+            Some(s) => {
+                let at = |t: f64| self.doc.header.timestamp + (t * self.doc.rate.real_fps()).round() as i64;
+                let scenes: Vec<(i64, i64, i64)> = s.iter().map(|s| (at(s.from), at(s.to), at(s.at))).collect();
+                let (gone, check) = self.doc.clone().conform(&scenes);
+                self.status.0.clear();
+                self.open_dialog_window(Dialog::Conform { path: r.path, scenes, gone, check });
+            }
+        }
+    }
+
+    /// Ce qu'un lecteur d'écran dit de la bande.
+    pub fn band_speech(&self) -> String {
+        let mut t = format!("Bande, piste {}, {}. ", self.track + 1, self.doc.rate.format(self.transport.frame()));
+        let Some(l) = self.current_line().map(|i| &self.doc.lines[i]) else { return t + "Aucune phrase ici." };
+        t += &format!("{} : {}", self.doc.role_of(l).map_or("Sans rôle", |r| &r.name), if l.text.is_empty() { "sans texte" } else { &l.text }).replace('\n', " ");
+        for (what, s) in [("VO", &l.vo), ("Note", &l.note)] {
+            if !s.is_empty() {
+                t += &format!(". {what} : {s}");
+            }
+        }
+        if l.is_open() {
+            t += ". Phrase sans fin";
+        }
+        t
+    }
+
+    /// Première et dernière image du film, ou du travail s'il va plus loin.
+    pub fn film_range(&self) -> (i64, i64) {
+        let from = self.doc.header.timestamp;
+        let video = self.video.as_ref().map_or(0, |v| self.doc.rate.from_video_index(v.info.frames, v.info.fps()));
+        let sound = self.wave.as_ref().map_or(0.0, |w| w.len() as f64 / rythmeo_media::wave::RATE as f64 * self.doc.rate.real_fps());
+        let to = (from + video.max(sound as i64)).max(self.doc.end()).max(from + 10 * self.doc.rate.fps as i64);
+        (from, to)
+    }
+
+    /// Rien d'ouvert ni de commencé : l'accueil prend la place de l'image.
+    pub fn blank(&self) -> bool {
+        self.video.is_none() && self.audio_file.is_none() && self.path.is_none() && !self.opening() && !self.rec.busy() && self.rec.takes.is_empty()
+            && self.doc.lines.is_empty() && self.doc.loops.is_empty() && self.doc.shots.is_empty()
     }
 
     /// Modifie le document avec historique ; en cas d'erreur, rien ne change.
@@ -265,14 +453,125 @@ impl App {
         self.doc.rate.real_fps()
     }
 
+    /// Sombre ou clair, tel qu'affiché.
+    pub fn dark(&self) -> bool {
+        if self.settings.dark_auto { self.system_dark } else { self.settings.dark }
+    }
+
+    /// Contraste renforcé, par le réglage de Rythmeo ou celui de l'ordinateur.
+    pub fn contrast(&self) -> bool {
+        self.settings.contrast || (self.settings.follow_system && self.system.1.contrast)
+    }
+
+    /// Allure de la bande ; le contraste renforcé garde le fond prévu pour lui.
+    pub fn band_style(&self) -> rythmo::Style {
+        let s = self.settings.band.safe();
+        if self.contrast() { rythmo::Style { back: None, ..s } } else { s }
+    }
+
+    /// Animations réduites sur l'ordinateur.
+    pub fn still(&self) -> bool {
+        self.settings.follow_system && self.system.1.still
+    }
+
+    /// Met l'apparence à jour d'après les réglages de Rythmeo et de l'ordinateur.
+    fn dress(&mut self, ctx: &egui::Context) {
+        if self.system.0.elapsed() > Duration::from_secs(2) {
+            self.system = (Instant::now(), native::prefs());
+        }
+        let known = self.system.1.dark.or(ctx.system_theme().map(|t| t == egui::Theme::Dark));
+        self.system_dark = known.unwrap_or(self.settings.dark);
+        let mut v = crate::views::visuals(self.dark(), self.contrast());
+        let still = self.still();
+        v.text_cursor.blink = !still;
+        ctx.set_visuals(v);
+        let time = if still { 0.0 } else { egui::Style::default().animation_time };
+        if ctx.style().animation_time != time {
+            ctx.all_styles_mut(|s| {
+                s.animation_time = time;
+                s.scroll_animation = if still { egui::style::ScrollAnimation::none() } else { Default::default() };
+            });
+        }
+        let text = if self.settings.follow_system { self.system.1.text } else { 1.0 };
+        let zoom = (self.settings.ui_scale * text).clamp(1.0, 2.5);
+        if ctx.zoom_factor() != zoom {
+            ctx.set_zoom_factor(zoom);
+        }
+    }
+
+    /// Écran allumé pendant la lecture, et signe de la barre des tâches à la fin d'un long travail.
+    fn attend(&mut self, ctx: &egui::Context) {
+        let awake = self.transport.playing() || self.rec.busy() || self.chase.is_some();
+        if awake != self.awake {
+            self.awake = awake;
+            native::awake(awake);
+        }
+        let working = self.shot_job.is_some() || self.proxy_job.is_some() || self.recut.is_some() || self.rec.job.is_some();
+        if self.working && !working && ctx.input(|i| i.viewport().focused == Some(false)) {
+            ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        }
+        self.working = working;
+        if let Some(e) = self.voice.error() {
+            self.say(e);
+        }
+    }
+
+    /// Mots de la phrase inconnus du correcteur ; les noms des rôles sont admis.
+    pub fn misses(&self, line: usize) -> Vec<native::Miss> {
+        let Some(l) = self.doc.lines.get(line).filter(|l| self.settings.spell && !l.reac && !l.text.trim().is_empty()) else { return Vec::new() };
+        let mut s = self.speller.borrow_mut();
+        s.set_lang(&self.settings.ttal_lang);
+        let Some(found) = s.check(&l.text.replace('\n', " ")) else { return Vec::new() };
+        found.iter().filter(|m| {
+            let w = word(&l.text, **m).to_lowercase();
+            !self.doc.roles.iter().any(|r| r.name.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|n| n == w))
+        }).copied().collect()
+    }
+
+    /// Mots inconnus de tout le document, pour la vérification.
+    fn spelling(&mut self) -> Vec<rythmeo_core::verify::Problem> {
+        if !self.settings.spell {
+            return Vec::new();
+        }
+        let texts: Vec<String> = self.doc.lines.iter().filter(|l| !l.reac).map(|l| l.text.replace('\n', " ")).collect();
+        let s = self.speller.get_mut();
+        s.set_lang(&self.settings.ttal_lang);
+        let (all, missing) = (s.wait(&texts, Duration::from_millis(1500)), s.missing);
+        if !all && !missing {
+            self.say("Orthographe encore en cours de lecture : relancez la vérification dans un instant.");
+        }
+        self.doc.lines.iter().enumerate().flat_map(|(i, l)| self.misses(i).into_iter().map(move |m| rythmeo_core::verify::Problem {
+            line: Some(i), frame: l.start(), kind: rythmeo_core::verify::Kind::Unknown(word(&l.text, m)),
+        })).collect()
+    }
+
+    /// Lit un texte à voix haute, ou se tait s'il est déjà en train d'être lu.
+    fn speak(&mut self, vo: bool) {
+        let Some(l) = self.current_line().map(|i| &self.doc.lines[i]) else { return self.say("Aucune phrase à cet endroit.") };
+        let (text, lang) = if vo { (rythmeo_core::clean(&l.vo), &self.settings.ttal_original) } else { (l.clean_text(), &self.settings.ttal_lang) };
+        if text.is_empty() {
+            return self.say(if vo { "Cette phrase n'a pas de texte VO." } else { "Cette phrase n'a pas de texte." });
+        }
+        let lang = lang.clone();
+        if self.transport.playing() {
+            self.stop();
+        }
+        let output = self.settings.output_name.clone();
+        self.voice.say(&text, &lang, output.as_deref());
+    }
+
     /// Rouvre la sortie audio si elle s'est arrêtée, ou si l'ordinateur en a changé.
     pub fn check_sound(&mut self) {
         let before = self.audio.is_some();
-        if self.audio.as_ref().is_some_and(|a| !a.lost() && !a.moved()) {
+        if self.audio.as_ref().is_some_and(|a| !a.lost() && !a.moved(self.settings.output_name.as_deref())) {
             return;
         }
         self.audio = None;
-        match AudioOut::new() {
+        if self.sound_dead.as_ref().is_some_and(|(t, n)| t.elapsed() < Duration::from_secs(30) && *n == self.settings.output_name) {
+            return;
+        }
+        self.sound_dead = None;
+        match AudioOut::open(self.settings.output_name.as_deref()) {
             Ok(a) => {
                 self.audio = Some(a);
                 self.apply_volume();
@@ -380,6 +679,7 @@ impl App {
     }
 
     pub fn play(&mut self, rate: f64) {
+        self.voice.hush();
         self.transport.pause();
         let audio = self.start_audio(rate);
         self.transport.play(rate, audio);
@@ -426,6 +726,7 @@ impl App {
     pub fn stop(&mut self) {
         self.repeat = None;
         self.play_until = None;
+        self.back_to = None;
         if let Some(a) = &self.audio {
             a.stop();
         }
@@ -529,6 +830,13 @@ impl App {
         if let Some(a) = &self.audio {
             a.set_extra_latency(self.settings.audio_latency_ms);
         }
+        // Elle n'a jamais vraiment démarré : l'image n'attend pas, et on le dit.
+        if let Some(name) = self.audio.as_ref().filter(|a| !self.rec.busy() && a.stalled()).map(|a| a.device().to_string()) {
+            self.audio = None;
+            self.sound_dead = Some((Instant::now(), self.settings.output_name.clone()));
+            self.transport.go_silent();
+            self.say(format!("La sortie son « {name} » ne répond pas : lecture sans le son. Relancez-la, ou choisissez-en une autre dans Édition, Préférences."));
+        }
         // Perdue en pleine lecture : rouverte une fois, sans toucher à une prise en cours.
         if !self.rec.busy() && self.audio.as_ref().is_some_and(AudioOut::lost) && self.sound_retry.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
             self.sound_retry = Some(Instant::now());
@@ -545,7 +853,12 @@ impl App {
             return;
         }
         if self.play_until.is_some_and(|u| self.transport.frame() >= u) {
-            return self.stop();
+            let back = self.back_to;
+            self.stop();
+            if let Some(f) = back {
+                self.transport.seek(f as f64);
+            }
+            return;
         }
         let at_start = self.transport.rate < 0.0 && self.transport.pos <= 0.0;
         let at_end = self.transport.rate > 0.0 && self.video.as_ref().is_some_and(|v| {
@@ -570,94 +883,14 @@ impl App {
         }
     }
 
-    pub fn enter_edit(&mut self, line: usize) {
-        self.leave_edit();
-        self.stop();
-        self.track = self.doc.lines[line].track;
-        let n = self.doc.lines[line].char_len();
-        self.editing = Some(Editing { line, caret: n, sel: n, before: self.doc.clone() });
-    }
-
-    /// Valide la saisie en cours.
-    pub fn leave_edit(&mut self) {
-        if let Some(e) = self.editing.take() {
-            if e.before != self.doc {
-                self.history.push(e.before);
-                self.dirty = true;
-            }
-        }
-    }
-
-    fn cancel_edit(&mut self) {
-        if let Some(e) = self.editing.take() {
-            if e.before == self.doc || files::ask("Voulez-vous vraiment annuler les modifications apportées à cette phrase ?") {
-                self.doc = e.before;
-            } else {
-                self.editing = Some(e);
-            }
-        }
-    }
-
-    fn type_text(&mut self, t: &str) {
-        let Some(e) = &mut self.editing else { return };
-        let (a, b) = (e.caret.min(e.sel), e.caret.max(e.sel));
-        self.doc.delete_text(e.line, a, b);
-        e.caret = self.doc.insert_text(e.line, a, t);
-        e.sel = e.caret;
-    }
-
-    fn selected_text(&self) -> Option<String> {
-        let e = self.editing.as_ref()?;
-        let (a, b) = (e.caret.min(e.sel), e.caret.max(e.sel));
-        (a < b).then(|| self.doc.lines[e.line].text.chars().skip(a).take(b - a).collect())
-    }
-
-    /// Touches propres au mode Édition. Vrai si la touche est traitée.
-    fn edit_key(&mut self, key: Key, m: egui::Modifiers) -> bool {
-        let Some(e) = &mut self.editing else { return false };
-        let len = self.doc.lines[e.line].char_len();
-        let plain = !m.command && !m.alt;
-        match key {
-            Key::ArrowLeft if plain => e.caret = e.caret.saturating_sub(1),
-            Key::ArrowRight if plain => e.caret = (e.caret + 1).min(len),
-            Key::Home => e.caret = 0,
-            Key::End => e.caret = len,
-            Key::Backspace | Key::Delete if plain => {
-                if e.caret == e.sel {
-                    if key == Key::Backspace {
-                        e.sel = e.caret.saturating_sub(1);
-                    } else {
-                        e.sel = (e.caret + 1).min(len);
-                    }
-                }
-                self.type_text("");
-                return true;
-            }
-            Key::Enter if m.command => {
-                self.type_text("\n");
-                return true;
-            }
-            _ => return false,
-        }
-        if !m.shift {
-            e.sel = e.caret;
-        }
-        true
-    }
-
-    fn attach_caret(&mut self, dir: i32) {
-        let Some((line, caret)) = self.editing.as_ref().map(|e| (e.line, e.caret)) else { return };
-        // L'image du curseur sert à choisir le signe précédent ou suivant.
-        let l = &self.doc.lines[line];
-        let seg = rythmeo_core::layout::segments(l).into_iter().find(|s| s.char_start <= caret && caret <= s.char_end);
-        let frame = seg.map_or(l.start(), |s| {
-            let end = s.frame_end.unwrap_or(l.last_frame());
-            let n = (s.char_end - s.char_start).max(1) as i64;
-            s.frame_start + (end - s.frame_start) * (caret - s.char_start) as i64 / n
-        });
-        if let Err(e) = self.doc.attach_caret(line, caret, frame, dir) {
-            self.say(e);
-        }
+    /// Phrase courante, ou la seule sous la tête de lecture : la piste choisie la suit.
+    fn line_here(&mut self) -> Option<usize> {
+        let frame = self.transport.frame();
+        let mut here = (0..self.doc.lines.len()).filter(|&i| self.doc.lines[i].contains(frame));
+        let only = here.next().filter(|_| here.next().is_none());
+        let i = self.current_line().or(only)?;
+        self.track = self.doc.lines[i].track;
+        Some(i)
     }
 
     // ---- Clavier -----------------------------------------------------------
@@ -781,6 +1014,10 @@ impl App {
         match cmd {
             VoicePanel => self.toggle_voice_panel(),
             Record => self.toggle_record(),
+            RecordFree => {
+                self.rec.what = crate::rec::What::Free;
+                self.toggle_record();
+            }
             HearTakes => {
                 self.settings.hear_takes = !self.settings.hear_takes;
                 self.settings.save();
@@ -790,9 +1027,28 @@ impl App {
                 }
             }
             ExportVoices => self.export_voices(),
-            ExportMockup => self.export_mockup(),
+            ExportMovie => self.export_movie(ctx),
+            ExportCrosstab => {
+                // Avec BOM : sans lui, Excel lit mal les accents.
+                let t = format!("\u{feff}{}", rythmeo_core::export::crosstab_table(&self.doc, ';'));
+                self.export("CROISILLE", "Tableau", "csv", move |_| t);
+            }
             NextMute => self.next_mute(),
             SessionPlan => self.save_session_plan(),
+            SessionSheet => {
+                let t = self.session_sheet();
+                self.export("PLAN DE SEANCE", "Tableau", "csv", move |_| t);
+            }
+            ExportTtal => self.open_dialog_window(Dialog::Ttal { lang: self.settings.ttal_lang.clone(), original: self.settings.ttal_original.clone() }),
+            Conform => self.pick_recut(),
+            Sync => if self.chase.take().is_some() {
+                self.stop();
+                self.say("Rythmeo ne suit plus la station.");
+            } else {
+                self.open_dialog_window(Dialog::Sync(Box::new(self.settings.clone()), None));
+            },
+            Rehearse => self.rehearse(),
+            Relisten => self.relisten(),
             ImportTakes => self.import_takes(),
             DddAccount => self.open_ddd_account(),
             DddSend => self.open_ddd_send(),
@@ -811,7 +1067,7 @@ impl App {
             SaveCopy => self.save_copy(),
             ImportDetection => self.import_detection(),
             ImportSubtitles => self.import_subtitles(None),
-            ImportRoles => self.dialog = Dialog::import_roles(),
+            ImportRoles => self.dialog = Dialog::import_roles(self.project_dir()),
             ExportScript => self.open_dialog_window(Dialog::export()),
             ExportSubtitles => {
                 self.leave_edit();
@@ -826,10 +1082,15 @@ impl App {
             Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
 
             Undo | Redo => {
+                // Pendant la saisie : mot par mot, puis le reste du travail.
+                if self.undo_typing(cmd == Redo) {
+                    return;
+                }
                 self.leave_edit();
                 let before = self.doc.clone();
                 let ok = if cmd == Undo { self.history.undo(&mut self.doc) } else { self.history.redo(&mut self.doc) };
                 if ok {
+                    self.unpick();
                     self.follow_lines(&before);
                     self.dirty = true;
                     self.refresh_audio();
@@ -874,6 +1135,8 @@ impl App {
                 if let Some(e) = &mut self.editing {
                     e.sel = 0;
                     e.caret = self.doc.lines[e.line].char_len();
+                } else {
+                    self.picked = (0..self.doc.lines.len()).filter(|&i| self.script_shows(i)).map(|i| self.place_of(i)).collect();
                 }
             }
             Find => self.open_dialog_window(Dialog::Find { replace: false }),
@@ -910,6 +1173,7 @@ impl App {
                 }
                 None => self.say("Aucun signe à cette image."),
             },
+            Delete if !self.picked_lines().is_empty() => self.run(DeleteLine, ctx),
             Delete => {
                 // Ordre de l'original : boucle, plan, puis signe (le début emporte la phrase).
                 if self.doc.loops.iter().any(|l| l.frame == frame) {
@@ -995,6 +1259,8 @@ impl App {
             Cancel => {
                 if self.editing.is_some() {
                     self.cancel_edit();
+                } else if !self.picked_lines().is_empty() {
+                    self.unpick();
                 } else if let Some(i) = self.doc.open_line(track).filter(|_| !self.fullscreen) {
                     // Annule la phrase en cours de création.
                     self.edit(|d| {
@@ -1006,30 +1272,65 @@ impl App {
                 }
             }
             DeleteLine => {
-                if let Some(i) = self.current_line() {
-                    let l = &self.doc.lines[i];
-                    let text = if l.text.is_empty() { "vide".into() } else { format!("« {} »", l.clean_text()) };
-                    let role = match self.doc.role_name(l) {
-                        "" => "aucun rôle",
-                        n => n,
-                    };
-                    if files::ask(&format!("Voulez-vous vraiment supprimer la phrase {text} attribuée à {role} ?")) {
-                        self.edit(|d| {
+                let lines = self.picked_now();
+                if !lines.is_empty() {
+                    let n = lines.len();
+                    self.edit(|d| {
+                        lines.iter().rev().for_each(|&i| {
                             d.lines.remove(i);
-                            Ok(())
                         });
-                    }
+                        Ok(())
+                    });
+                    self.unpick();
+                    self.say(format!("{} {}.", rythmeo_core::count(n, "phrase supprimée"), command::key_label("Ctrl+Z") + if n > 1 { " les rend" } else { " la rend" }));
+                } else if let Some(i) = self.current_line() {
+                    self.edit(|d| {
+                        d.lines.remove(i);
+                        Ok(())
+                    });
+                    self.say(format!("Phrase supprimée. {} la rend.", command::key_label("Ctrl+Z")));
                 }
             }
+            Split => match self.line_here() {
+                Some(i) => {
+                    let at = self.editing.as_ref().map(|e| e.caret);
+                    if self.edit(|d| d.split_line(i, frame, at)).is_some() {
+                        self.say(format!("Phrase scindée. {} la rétablit.", command::key_label("Ctrl+Z")));
+                    }
+                }
+                None => self.say("Placez la tête de lecture dans la phrase à scinder."),
+            },
+            Join => match self.line_here() {
+                Some(i) => {
+                    if self.edit(|d| d.join_line(i)).is_some() {
+                        self.say("Phrases réunies.");
+                    }
+                }
+                None => self.say("Placez la tête de lecture dans la première des deux phrases."),
+            },
             MoveTrack(t) => {
-                if let Some(i) = self.current_line() {
+                let lines = self.picked_now();
+                if !lines.is_empty() {
+                    if let Some(places) = self.edit(|d| d.move_lines(&lines, Some(t), 0)) {
+                        self.picked = places.into_iter().collect();
+                        self.track = t;
+                    }
+                } else if let Some(i) = self.current_line() {
                     if self.edit(|d| d.set_track(i, t)).is_some() {
                         self.track = t;
                     }
                 }
             }
             Off => {
-                if let Some(i) = self.current_line() {
+                let lines = self.picked_now();
+                if !lines.is_empty() {
+                    self.edit(|d| {
+                        // Mélangées, elles passent toutes en voix off.
+                        let off = !lines.iter().all(|&i| d.lines[i].off);
+                        lines.iter().for_each(|&i| d.lines[i].off = off);
+                        Ok(())
+                    });
+                } else if let Some(i) = self.current_line() {
                     self.edit(|d| {
                         d.lines[i].off = !d.lines[i].off;
                         Ok(())
@@ -1037,7 +1338,13 @@ impl App {
                 }
             }
             SetRole(r) => {
-                if let Some(i) = self.current_line() {
+                let lines = self.picked_now();
+                if !lines.is_empty() {
+                    self.edit(|d| {
+                        lines.iter().for_each(|&i| d.lines[i].role = r.clone());
+                        Ok(())
+                    });
+                } else if let Some(i) = self.current_line() {
                     self.edit(|d| {
                         d.lines[i].role = r;
                         Ok(())
@@ -1069,15 +1376,25 @@ impl App {
             }
             Verify => {
                 self.leave_edit();
-                let p = rythmeo_core::verify::verify(&self.doc);
+                let mut p = rythmeo_core::verify::verify(&self.doc);
+                p.extend(self.spelling());
+                p.sort_by_key(|p| (!p.is_error(), p.line.is_none(), p.frame));
                 if p.is_empty() {
                     self.say("Aucune erreur ni avertissement.");
                 }
                 self.dialog = (!p.is_empty()).then_some(Dialog::Verify(p));
             }
             Shift => {
-                let d = Dialog::shift(&self.doc);
+                self.leave_edit();
+                let d = Dialog::shift(&self.doc, Vec::new());
                 self.open_dialog_window(d);
+            }
+            ShiftPicked => {
+                let lines = self.picked_now();
+                if !lines.is_empty() {
+                    let d = Dialog::shift(&self.doc, lines);
+                    self.open_dialog_window(d);
+                }
             }
             Prefs => {
                 let d = Dialog::Prefs(Box::new(self.settings.clone()));
@@ -1086,6 +1403,35 @@ impl App {
 
             PlayLoop => self.play_loop(),
             ReplayLine => self.replay_line(),
+            ListenAround(side) => {
+                // Pendant une écoute, l'autre côté se prend depuis le même endroit.
+                let at = self.back_to.unwrap_or(frame);
+                let half = self.doc.rate.fps as i64 / 2;
+                self.stop();
+                self.transport.seek(if side < 0 { (at - half).max(0) } else { at } as f64);
+                self.play(1.0);
+                self.play_until = Some(if side < 0 { at } else { at + half });
+                self.back_to = Some(at);
+            }
+            EditNext => {
+                let Some(i) = self.editing.as_ref().map(|e| e.line).or_else(|| self.current_line()) else { return };
+                if self.editing.is_some() {
+                    self.run(ToggleEdit, ctx);
+                }
+                if let Some(l) = self.doc.lines.get(i + 1) {
+                    self.goto(l.start());
+                    self.enter_edit(i + 1);
+                } else {
+                    self.say("C'était la dernière phrase.");
+                }
+            }
+            LineNotes => match self.current_line() {
+                Some(line) => {
+                    let l = &self.doc.lines[line];
+                    self.open_dialog_window(Dialog::LineNotes { line, note: l.note.clone(), vo: l.vo.clone() });
+                }
+                None => self.say("Aucune phrase à cet endroit."),
+            },
             PlayPause => if self.transport.playing() { self.stop() } else { self.play(1.0) },
             Play(r) => if self.transport.rate == r { self.stop() } else { self.play(r) },
             Stop => self.stop(),
@@ -1162,6 +1508,14 @@ impl App {
                 self.settings.waveform = !self.settings.waveform;
                 self.settings.save();
             }
+            ToggleOverview => {
+                self.settings.overview = !self.settings.overview;
+                self.settings.save();
+            }
+            ToggleSignBar => {
+                self.settings.sign_bar = !self.settings.sign_bar;
+                self.settings.save();
+            }
             Fullscreen => {
                 self.fullscreen = !self.fullscreen;
                 ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
@@ -1188,6 +1542,10 @@ impl App {
                 // Retient l'écran où il se trouve maintenant.
                 let here = self.actor.as_ref().and_then(|a| monitors::list().iter().position(|m| a.monitor == Some(*m)));
                 self.settings.actor_at_start = if self.settings.actor_at_start.is_some() { None } else { here };
+                self.settings.save();
+            }
+            ActorNext => {
+                self.settings.actor_next = !self.settings.actor_next;
                 self.settings.save();
             }
             ActorImage => {
@@ -1228,7 +1586,7 @@ impl App {
                     }
                     self.say(if self.vi { "Version internationale (VI)" } else { "Version originale (VO)" });
                 } else {
-                    self.say("Aucun fichier audio associé (Fichier > Associer un fichier audio).");
+                    self.say("Aucune VI associée (Fichier > Associer une VI).");
                 }
             }
             Volume(d) => {
@@ -1241,6 +1599,23 @@ impl App {
                 self.say(if self.muted { "Son coupé" } else { "Son rétabli" });
             }
             Shortcuts => self.open_dialog_window(Dialog::Shortcuts { capture: None, error: String::new() }),
+            Palette => self.open_dialog_window(Dialog::Palette { query: String::new(), sel: 0, all: Vec::new() }),
+            Speak => self.speak(false),
+            SpeakVo => self.speak(true),
+            Reveal => match self.last_file.clone().or_else(|| self.path.clone()) {
+                Some(p) => native::reveal(&p),
+                None => self.say("Rien n'a encore été enregistré ni exporté."),
+            },
+            Respell { line, from, to, text } => {
+                self.edit(|d| {
+                    d.replace_text(line, from..to, &text);
+                    Ok(())
+                });
+            }
+            Learn(w) => {
+                self.speller.get_mut().learn(&w);
+                self.say(format!("« {w} » est ajouté au dictionnaire de l'ordinateur."));
+            }
             About => self.open_dialog_window(Dialog::About),
             Notes => self.open_dialog_window(Dialog::Notes),
             Website => {
@@ -1284,9 +1659,14 @@ impl App {
     /// Volume par pas de 10 %, gardé dans les réglages.
     pub fn set_volume(&mut self, v: f32) {
         self.settings.volume = (v.clamp(0.0, 1.0) * 10.0).round() / 10.0;
-        self.settings.save();
+        self.save_soon();
         self.muted = false;
         self.apply_volume();
+    }
+
+    /// Écrit les réglages une fois la molette ou la touche au repos, pas à chaque cran.
+    fn save_soon(&mut self) {
+        self.settings_due = Some(Instant::now() + Duration::from_secs(1));
     }
 
     fn apply_volume(&self) {
@@ -1378,10 +1758,39 @@ impl App {
         self.dialog = Some(d);
     }
 
+    // ---- Phrases choisies ensemble ------------------------------------------
+
+    pub fn place_of(&self, i: usize) -> (u8, i64) {
+        (self.doc.lines[i].track, self.doc.lines[i].start())
+    }
+
+    pub fn unpick(&mut self) {
+        self.picked.clear();
+        self.pick_from = None;
+    }
+
+    /// Phrases choisies et visibles dans la liste : une action commune ne touche rien qu'on ne voie pas.
+    pub fn picked_lines(&self) -> Vec<usize> {
+        if self.picked.is_empty() || self.fullscreen {
+            return Vec::new();
+        }
+        (0..self.doc.lines.len()).filter(|&i| self.picked.contains(&self.place_of(i)) && self.script_shows(i)).collect()
+    }
+
+    /// Les mêmes, une fois la saisie en cours rangée : elle peut retirer une phrase vide.
+    fn picked_now(&mut self) -> Vec<usize> {
+        self.leave_edit();
+        self.picked_lines()
+    }
+
     // ---- Rythmo ------------------------------------------------------------
 
     pub fn rythmo_action(&mut self, a: rythmo::Action) {
         use rythmo::Action::*;
+        // Un geste sur la bande vise ce qu'il touche : le choix fait dans la liste s'arrête là.
+        if matches!(a, Edit(..) | GrabSign(..) | GrabEnd(..) | GrabLine(_) | Context(..) | Track(_)) {
+            self.unpick();
+        }
         match a {
             Seek(p) => {
                 self.stop();
@@ -1393,7 +1802,12 @@ impl App {
                 }
                 self.track = t;
             }
-            Edit(i) => self.enter_edit(i),
+            Edit(i, at) => {
+                self.enter_edit(i);
+                self.place_caret(at, false);
+            }
+            Caret(at, extend) => self.place_caret(at, extend),
+            Word(at) => self.select_word(at),
             GrabSign(i, j) => {
                 self.leave_edit();
                 self.stop();
@@ -1466,6 +1880,7 @@ impl App {
                 self.track = t;
                 self.goto(f);
             }
+            Scroll(n) => self.transport.seek((self.transport.pos + n).max(0.0)),
             Zoom(k) => self.zoom_by(k),
         }
     }
@@ -1478,7 +1893,7 @@ impl App {
     /// Zoom de la bande, gardé dans les réglages.
     pub fn zoom_by(&mut self, k: f32) {
         self.settings.zoom = (self.settings.zoom * k).clamp(1.0, 40.0);
-        self.settings.save();
+        self.save_soon();
     }
 }
 
@@ -1497,10 +1912,8 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        ctx.set_visuals(if self.settings.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
-        if ctx.zoom_factor() != self.settings.ui_scale {
-            ctx.set_zoom_factor(self.settings.ui_scale.clamp(1.0, 2.0));
-        }
+        self.dress(ctx);
+        self.clear_status(ctx);
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             if self.confirm_discard() {
                 self.quitting = true;
@@ -1509,13 +1922,14 @@ impl eframe::App for App {
             }
         }
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
-        if let Some(p) = dropped.first() {
-            self.dropped(p);
+        if !dropped.is_empty() {
+            self.dropped(&dropped);
         }
         #[cfg(target_os = "macos")]
         {
-            for p in crate::mac::take_files() {
-                self.dropped(&p);
+            let files = crate::mac::take_files();
+            if !files.is_empty() {
+                self.dropped(&files);
             }
             crate::mac::set_unsaved(self.dirty || self.editing.is_some());
             if crate::mac::take_quit() {
@@ -1538,6 +1952,12 @@ impl eframe::App for App {
             }
         }
         self.poll_media();
+        self.poll_waiting();
+        self.poll_recut();
+        self.chase_tick();
+        if self.chase.is_some() || self.recut.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(15));
+        }
         self.ddd_tick(ctx);
         self.update_wave();
         self.find_lines();
@@ -1554,6 +1974,13 @@ impl eframe::App for App {
         self.publish();
         self.poll_update();
         self.autosave();
+        if self.settings_due.is_some_and(|t| t <= Instant::now()) {
+            self.settings_due = None;
+            self.settings.save();
+        }
+        if let Some(e) = crate::settings::take_error() {
+            self.say(format!("Les réglages n'ont pas pu être enregistrés. {e}"));
+        }
 
         if let Some((t, n, last)) = &mut self.fps_count {
             *n += 1;
@@ -1562,7 +1989,7 @@ impl eframe::App for App {
             }
         }
         let fps = self.fps_count.map(|f| format!(" [{} i/s]", f.2)).unwrap_or_default();
-        let title = format!("{}{} - Rythmeo{fps}", if self.dirty { "*" } else { "" }, self.stem());
+        let title = format!("{}{} - Rythmeo{fps}", if self.unsaved() { "*" } else { "" }, self.stem());
         if title != self.title {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.title = title;
@@ -1572,11 +1999,14 @@ impl eframe::App for App {
         self.control_window(ctx);
         self.actor_window(ctx);
         self.show_dialog(ctx);
+        self.attend(ctx);
 
         if self.transport.playing() || self.drag.is_some() || self.drag_line.is_some() {
             ctx.request_repaint();
-        } else if self.editing.is_some() || self.video_pending() || self.shot_job.is_some() || self.proxy_job.is_some() || self.opening_media.is_some() || self.wave_growing() || self.rec.alive() {
+        } else if self.editing.is_some() || self.video_pending() || self.shot_job.is_some() || self.proxy_job.is_some() || self.opening_media.is_some() || !self.waiting.is_empty() || self.wave_growing() || self.rec.alive() {
             ctx.request_repaint_after(Duration::from_millis(16));
+        } else if self.speller.get_mut().waiting > 0 {
+            ctx.request_repaint_after(Duration::from_millis(50));
         } else if self.ddd.busy() {
             ctx.request_repaint_after(Duration::from_millis(200));
         } else {
@@ -1594,7 +2024,7 @@ impl eframe::App for App {
 impl Drop for App {
     /// En cas de plantage, le travail en cours devient une sauvegarde automatique.
     fn drop(&mut self) {
-        if std::thread::panicking() && self.dirty {
+        if std::thread::panicking() && self.unsaved() {
             let _ = self.write_backup();
         }
     }

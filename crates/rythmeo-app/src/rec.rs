@@ -2,7 +2,6 @@
 
 use crate::app::App;
 use crate::command::Cmd;
-use crate::ddd::Heard;
 use crate::files::{self, ask, warn};
 use crate::rythmo;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Ui, Vec2};
@@ -10,7 +9,7 @@ use rythmeo_core::Document;
 use rythmeo_media::dub::{self, Film};
 use rythmeo_media::mic::{self, Mic, Recording};
 use rythmeo_media::qc::{self, Quality};
-use rythmeo_media::takes::{self, Finished, Found, Places, Reader, State, Status, Store, Take};
+use rythmeo_media::takes::{self, Finished, Found, Places, Reader, State, Status, Store, Take, FREE};
 use rythmeo_media::voices::{Source, Voices, AFTER};
 use rfd::FileDialog;
 use std::collections::HashMap;
@@ -22,7 +21,16 @@ use std::time::{Duration, Instant};
 /// Pause entre deux prises enchaînées.
 const PAUSE: Duration = Duration::from_millis(1200);
 
-/// Passage à enregistrer, en secondes de film.
+/// Ce qu'on enregistre.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum What {
+    Line,
+    Loop,
+    /// Une voix libre : d'ici jusqu'à l'arrêt, avec ou sans phrases.
+    Free,
+}
+
+/// Passage à enregistrer, en secondes de film. Une voix libre n'a pas de fin : `to` est infini.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Target {
     pub role: String,
@@ -38,6 +46,8 @@ pub enum Phase {
     /// Décompte : début, et dernier chiffre annoncé.
     Counting { since: Instant, shown: u64, target: Target },
     Rolling { target: Target, number: i64 },
+    /// La bande défile, rien ne s'enregistre.
+    Rehearsing { target: Target },
     /// Entre deux prises enchaînées.
     Pause { until: Instant, target: Target },
 }
@@ -53,8 +63,8 @@ pub struct Rec {
     mic_error: String,
     mics: Vec<String>,
     level: f32,
-    pub by_loop: bool,
-    /// Rôle enregistré quand on travaille par boucle.
+    pub what: What,
+    /// Rôle enregistré par boucle, ou à qui est une voix libre.
     role: Option<String>,
     pub phase: Phase,
     recording: Option<Recording>,
@@ -69,6 +79,8 @@ pub struct Rec {
     pub start_after: bool,
     /// Comédien de chaque prise, quand il est connu.
     pub actors: HashMap<String, String>,
+    /// Texte des phrases au moment de chaque prise.
+    pub said: HashMap<String, String>,
     /// Prises de cette séance pas encore écrites, et leur comédien.
     speaking: HashMap<String, String>,
     quality: Vec<Receiver<(String, Option<Quality>)>>,
@@ -84,14 +96,19 @@ impl Rec {
     pub fn new() -> Self {
         Rec {
             panel: false, store: None, opening: None, found: Vec::new(), takes: Vec::new(), mic: None, mic_error: String::new(), mics: Vec::new(), level: 0.0,
-            by_loop: false, role: None, phase: Phase::Idle, recording: None, ending: Vec::new(), analyses: HashMap::new(),
-            actor: None, actor_asked: false, start_after: false, actors: HashMap::new(), speaking: HashMap::new(), quality: Vec::new(), solo: None, job: None, mirror_error: None, mute: None,
+            what: What::Line, role: None, phase: Phase::Idle, recording: None, ending: Vec::new(), analyses: HashMap::new(),
+            actor: None, actor_asked: false, start_after: false, actors: HashMap::new(), said: HashMap::new(), speaking: HashMap::new(), quality: Vec::new(), solo: None, job: None, mirror_error: None, mute: None,
         }
     }
 
     /// Décompte, prise ou enchaînement en cours.
     pub fn busy(&self) -> bool {
         !matches!(self.phase, Phase::Idle)
+    }
+
+    #[cfg(test)]
+    pub fn set_role(&mut self, role: Option<String>) {
+        self.role = role;
     }
 
     #[cfg(test)]
@@ -114,6 +131,7 @@ impl Rec {
         self.analyses = self.store.as_ref().map(Store::analyses).unwrap_or_default().into_iter()
             .filter_map(|(id, s)| Some((id, serde_json::from_str(&s).ok()?))).collect();
         self.actors = self.store.as_ref().map(Store::actors).unwrap_or_default();
+        self.said = self.store.as_ref().map(Store::said).unwrap_or_default();
     }
 
     pub fn source(&self) -> Option<Source> {
@@ -301,11 +319,18 @@ impl App {
                 .map(|l| (film(l.start()), film(l.last_frame()))).collect()
         };
         let name = |role: &str| self.doc.role(role).map_or("Sans rôle".to_string(), |r| r.name.clone());
+        if self.rec.what == What::Free {
+            let role = self.rec.role.as_ref().and_then(|r| self.doc.role(r));
+            return Ok(Target {
+                role: role.map_or(FREE.into(), |r| format!("{FREE}:{}", r.id)), name: role.map_or("Voix libre".into(), |r| format!("{} (libre)", r.name)),
+                from: film(frame), to: f64::INFINITY, parts: Vec::new(), label: format!("à partir de {}", self.doc.rate.format(frame)),
+            });
+        }
         let current = self.current_line().or_else(|| {
             let after = self.doc.lines.iter().position(|l| l.track == self.track && l.start() >= frame);
             after.filter(|i| self.doc.lines[*i].start() - frame < 2 * self.doc.rate.fps as i64)
         });
-        if self.rec.by_loop {
+        if self.rec.what == What::Loop {
             let i = self.doc.loops.iter().rposition(|l| l.frame <= frame).ok_or("Placez-vous dans une boucle.")?;
             let l = &self.doc.loops[i];
             let last = self.doc.lines.iter().filter(|x| x.start() >= l.frame).map(|x| x.last_frame()).max();
@@ -347,6 +372,58 @@ impl App {
         }
     }
 
+    /// Fait défiler la phrase ou la boucle visée comme pour une prise, sans micro.
+    pub fn rehearse(&mut self) {
+        if self.rec.busy() {
+            return self.stop_record();
+        }
+        self.leave_edit();
+        match self.target() {
+            Err(e) => self.say(e),
+            Ok(t) if t.to.is_infinite() => self.say("Une voix libre n'a pas de passage à répéter : lancez simplement la lecture."),
+            Ok(target) => {
+                self.stop();
+                self.rec.solo = None;
+                self.transport.seek(self.film_pos(target.from - self.settings.rec_preroll as f64));
+                self.rec.phase = Phase::Rehearsing { target };
+                self.play(1.0);
+            }
+        }
+    }
+
+    /// Fait entendre la prise retenue du passage visé, sinon la dernière.
+    pub fn relisten(&mut self) {
+        if self.rec.busy() {
+            return;
+        }
+        let Ok(t) = self.target() else { return self.say("Placez-vous sur une phrase enregistrée.") };
+        let free = t.to.is_infinite();
+        let own = self.rec.takes.iter().filter(|x| x.state == State::Ready && if free { x.is_free() } else { x.role == t.role && x.overlaps(t.from, t.to) });
+        // De toutes les voix libres, la dernière : elles ne sont pas des essais d'un même passage.
+        match own.max_by_key(|x| (x.kept && !free, x.created, x.number)).map(|x| x.id.clone()) {
+            Some(id) => self.play_take(&id),
+            None => self.say("Aucune prise à réécouter ici."),
+        }
+    }
+
+    /// Texte que dit aujourd'hui le rôle d'une prise, sur son passage.
+    fn text_of_take(&self, t: &Take) -> String {
+        let lines = self.doc.lines.iter().filter(|l| l.role.as_deref().unwrap_or_default() == t.role && !l.is_open()
+            && t.overlaps(self.film_time(l.start() as f64), self.film_time(l.last_frame() as f64)));
+        lines.map(|l| l.clean_text().split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Vrai si le texte a changé depuis la prise. Une prise d'avant la 0.14 ne le dit pas : elle reste bonne.
+    pub fn outdated(&self, t: &Take) -> bool {
+        self.rec.said.get(&t.id).is_some_and(|s| *s != self.text_of_take(t))
+    }
+
+    /// La prise convient au texte d'aujourd'hui, même changé.
+    pub fn confirm_text(&mut self, id: &str) {
+        let Some(text) = self.rec.takes.iter().find(|t| t.id == id).map(|t| self.text_of_take(t)) else { return };
+        self.with_store(|s| s.set_said(id, &text));
+    }
+
     fn begin(&mut self, target: Target) {
         self.stop();
         // Avant le décompte : ses bips s'entendent aussi.
@@ -377,7 +454,8 @@ impl App {
         let Some(mic) = &self.rec.mic else { return };
         let number = self.rec.store.as_ref().map_or(1, |s| s.next_number(&target.role, target.from, target.to));
         let take = Take {
-            id: takes::new_id(), role: target.role.clone(), role_name: target.name.clone(), number, start: self.film_time(self.transport.pos), from: target.from, to: target.to,
+            id: takes::new_id(), role: target.role.clone(), role_name: target.name.clone(), number, start: self.film_time(self.transport.pos), from: target.from,
+            to: if target.to.is_infinite() { target.from } else { target.to },
             rate: mic.rate, frames: 0, status: Status::Proposed, kept: false, nudge: 0, parts: target.parts.clone(), issues: String::new(), lufs: None, peak: None,
             created: takes::now(), touched: takes::now(), state: State::Recording,
         };
@@ -405,7 +483,7 @@ impl App {
     /// Échap, ou bouton : arrête tout, en gardant ce qui est déjà enregistré.
     pub fn stop_record(&mut self) {
         let from = match &self.rec.phase {
-            Phase::Rolling { target, .. } => Some(target.from),
+            Phase::Rolling { target, .. } | Phase::Rehearsing { target } => Some(target.from),
             _ => None,
         };
         self.finish_take();
@@ -482,6 +560,14 @@ impl App {
                     self.rec.phase = Phase::Rolling { target, number };
                 }
             }
+            Phase::Rehearsing { target } => {
+                if self.film_time(self.transport.pos) >= target.to + AFTER {
+                    self.stop();
+                    self.transport.seek(self.film_pos(target.from).round());
+                } else if self.transport.playing() {
+                    self.rec.phase = Phase::Rehearsing { target };
+                }
+            }
             Phase::Pause { until, target } => {
                 if self.dialog.is_some() || self.transport.playing() {
                 } else if Instant::now() >= until {
@@ -514,10 +600,7 @@ impl App {
             self.rec.job = None;
             match r {
                 Ok(p) => {
-                    self.say(format!("Exporté : {}", p.display()));
-                    if !cfg!(test) && ask("L'export est terminé. Voulez-vous l'ouvrir maintenant ?") {
-                        let _ = open::that(&p);
-                    }
+                    self.exported(p);
                 }
                 Err(e) => self.say(e),
             }
@@ -538,6 +621,9 @@ impl App {
                 let Some(t) = self.rec.takes.iter().find(|t| t.id == id).cloned() else { return };
                 let alone = !self.rec.takes.iter().any(|o| o.kept && o.role == t.role && o.overlaps(t.from, t.to));
                 self.with_store(|s| s.keep(&id, alone));
+                self.confirm_text(&id);
+                // Un document sans nom perdrait ses voix : on proposera de l'enregistrer.
+                self.dirty |= self.path.is_none();
                 if let Some(name) = self.rec.speaking.remove(&id) {
                     self.with_store(|s| s.set_actor(&id, &name));
                 }
@@ -593,13 +679,14 @@ impl App {
             let v = self.rec.source().filter(|_| rate == 1.0 && !list.is_empty())?.voices(&list, self.settings.rec_level);
             (!v.is_empty()).then_some(v)
         };
-        let film = match self.settings.rec_listen {
+        let listen = if matches!(self.rec.phase, Phase::Rehearsing { .. }) { self.settings.rehearse_listen } else { self.settings.rec_listen };
+        let film = match listen {
             2 => None,
             1 => self.film_sound(true).or_else(|| self.film_sound(false)),
             _ => self.film_sound(false),
         };
         match (&self.rec.phase, &self.rec.solo) {
-            (Phase::Rolling { target, .. }, _) => {
+            (Phase::Rolling { target, .. } | Phase::Rehearsing { target }, _) => {
                 let others = if self.settings.rec_others { self.rec.kept().into_iter().filter(|t| t.role != target.role).collect() } else { Vec::new() };
                 (film, voices(others))
             }
@@ -659,7 +746,7 @@ impl App {
 
     // ---- Exports -----------------------------------------------------------
 
-    fn film(&self) -> Film {
+    pub fn film(&self) -> Film {
         let last = self.doc.lines.iter().map(|l| l.last_frame()).max().map_or(0.0, |f| self.film_time(f as f64) + 1.0);
         let video = self.video.as_ref().map(|v| v.frames().filter(|n| *n > 0).map_or(v.info.duration, |n| n as f64 / v.info.fps()));
         Film { timestamp: self.doc.header.timestamp as f64 / self.fps(), duration: video.unwrap_or(last).max(0.0), date: files::today() }
@@ -694,10 +781,7 @@ impl App {
 
     pub fn export_voices(&mut self) {
         let Some((src, kept)) = self.export_source() else { return };
-        let mut d = FileDialog::new().set_title("Dossier des voix");
-        if let Some(p) = &self.settings.export_dir {
-            d = d.set_directory(p);
-        }
+        let d = crate::files::starting(FileDialog::new().set_title("Dossier des voix"), self.settings.export_dir.clone().or(self.project_dir()));
         let Some(dir) = d.pick_folder() else { return };
         self.settings.export_dir = Some(dir.clone());
         self.settings.save();
@@ -705,33 +789,8 @@ impl App {
         self.rec.job = Some(dub::wavs(dir, dub::file_name(&self.stem()), roles, src, self.settings.rec_level, self.film()));
     }
 
-    pub fn export_mockup(&mut self) {
-        let Some(video) = self.video.as_ref().map(|v| v.source.clone()) else { return self.say("Aucune vidéo à exporter.") };
-        let Some((src, kept)) = self.export_source() else { return };
-        let mut d = FileDialog::new().set_file_name(format!("{} - MAQUETTE.mp4", dub::file_name(&self.stem())))
-            .add_filter("MP4", &["mp4"]).add_filter("Matroska", &["mkv"]).add_filter("QuickTime", &["mov"]);
-        if let Some(p) = &self.settings.export_dir {
-            d = d.set_directory(p);
-        }
-        let Some(out) = d.save_file() else { return };
-        if out == video {
-            return warn("Choisissez un autre nom : la maquette ne peut pas remplacer la vidéo d'origine.");
-        }
-        self.settings.export_dir = out.parent().map(Path::to_path_buf);
-        self.settings.save();
-        // Le son choisi pour l'écoute, sous les voix ; la VI vient d'un autre fichier, la VO de la vidéo d'origine.
-        let bed = match self.settings.rec_listen {
-            2 => None,
-            1 if self.film_sound(true).is_some() => self.film_sound(true),
-            // Une piste séparée écoutée seule va aussi dans la maquette.
-            _ if matches!(self.heard_now(), Heard::Voice | Heard::Background) => self.film_sound(false),
-            _ => self.vo_sound().map(|(_, track, offset)| (video.clone(), track, offset)),
-        };
-        self.rec.job = Some(dub::video(out, video, bed, kept, src, self.settings.rec_level, self.film()));
-    }
-
     pub fn import_takes(&mut self) {
-        let Some(p) = FileDialog::new().add_filter("Prises", &["prises"]).pick_file() else { return };
+        let Some(p) = files::starting(FileDialog::new(), self.project_dir()).add_filter("Prises", &["prises"]).pick_file() else { return };
         if !self.ensure_store() {
             return;
         }
@@ -741,7 +800,7 @@ impl App {
             Ok(())
         });
         if n > 0 {
-            self.say(format!("{n} prise(s) ajoutée(s)."));
+            self.say(format!("{}.", rythmeo_core::count(n, "prise ajoutée")));
         } else {
             self.say("Aucune nouvelle prise dans ce fichier.");
         }
@@ -761,8 +820,23 @@ impl App {
             p.circle_filled(back.left_center() + Vec2::new(17.0 * k, 0.0), 8.0 * k, color);
             p.galley(at + Vec2::new(32.0, 6.0) * k, g, Color32::WHITE);
         };
+        // Un cadre de couleur dit l'état de loin ; le mot le dit sans la couleur.
+        let frame = |color: Color32| {
+            p.rect_stroke(rect, 0.0, egui::Stroke::new(5.0 * k, color), egui::StrokeKind::Inside);
+        };
+        const BLUE: Color32 = Color32::from_rgb(70, 140, 255);
+        const GREEN: Color32 = Color32::from_rgb(50, 175, 90);
         match &self.rec.phase {
-            Phase::Idle => {}
+            Phase::Idle => {
+                if let Some(t) = self.rec.solo.as_ref().and_then(|s| self.rec.takes.iter().find(|t| t.id == s.0)) {
+                    frame(GREEN);
+                    badge(format!("RÉÉCOUTE - {}, prise {}", t.role_name, t.number), GREEN);
+                }
+            }
+            Phase::Rehearsing { target } => {
+                frame(BLUE);
+                badge(format!("RÉPÉTITION - {}", target.name), BLUE);
+            }
             Phase::Counting { shown, target, .. } => {
                 badge(format!("{} - {}", target.name, target.label), Color32::from_rgb(255, 170, 40));
                 p.circle_filled(rect.center(), 90.0 * k, Color32::from_black_alpha(170));
@@ -771,6 +845,7 @@ impl App {
             Phase::Rolling { target, number } => {
                 let t = self.film_time(self.transport.pos);
                 let (word, color) = if t < target.from { ("ATTENTION", Color32::from_rgb(255, 170, 40)) } else { ("PRISE", Color32::from_rgb(235, 50, 50)) };
+                frame(color);
                 badge(format!("{word} {number} - {}", target.name), color);
             }
             Phase::Pause { target, .. } => badge(format!("{} - prise suivante", target.name), Color32::GRAY),
@@ -787,7 +862,8 @@ impl App {
         let role = l.role.as_deref().unwrap_or_default();
         let mut own = self.rec.takes.iter().filter(|t| t.state == State::Ready && t.role == role && t.overlaps(from, to.max(from + 0.01))).peekable();
         own.peek()?;
-        Some(own.any(|t| t.kept))
+        // Une voix dont le texte a changé depuis est à refaire.
+        Some(own.any(|t| t.kept && !self.outdated(t)))
     }
 
     /// Pour chaque rôle qui parle : phrases avec une voix retenue, phrases à enregistrer.
@@ -823,7 +899,7 @@ impl App {
 
     /// Rôle de la séance : celui de la prise visée, sinon le premier qui a encore des phrases à faire.
     fn session_role(&self) -> Option<String> {
-        self.target().ok().map(|t| t.role)
+        self.target().ok().filter(|t| t.to.is_finite()).map(|t| t.role)
             .or_else(|| self.progress().into_iter().find(|p| p.1 < p.2).map(|p| p.0))
     }
 
@@ -852,7 +928,7 @@ impl App {
                 continue;
             }
             let name = self.doc.role(&role).map_or("Sans rôle".to_string(), |r| r.name.clone());
-            let _ = writeln!(o, "<h2>{} - {} phrase(s) à enregistrer sur {total}</h2>", esc(&name), total - done);
+            let _ = writeln!(o, "<h2>{} - {} à enregistrer sur {total}, environ {}</h2>", esc(&name), rythmeo_core::count(total - done, "phrase"), self.estimate(total - done));
             for (lp, lines) in self.mute_lines(&role) {
                 let _ = writeln!(o, "<h3>{}</h3>\n<table>", lp.map_or("Avant la première boucle".into(), |n| format!("Boucle {n}")));
                 for i in lines {
@@ -863,6 +939,31 @@ impl App {
             }
         }
         o.push_str("</body></html>\n");
+        o
+    }
+
+    /// Durée de séance estimée pour `n` phrases, au rythme prévu.
+    fn estimate(&self, n: usize) -> String {
+        match (n * 60).div_ceil(self.settings.plan_rate.max(1) as usize) {
+            m if m < 60 => format!("{m} min"),
+            m => format!("{} h {:02}", m / 60, m % 60),
+        }
+    }
+
+    /// Même contenu que le plan de séance, une phrase par ligne, pour un tableur.
+    pub fn session_sheet(&self) -> String {
+        use rythmeo_core::stats::cell;
+        let mut o = String::from("\u{feff}Rôle;Boucle;Timecode;Durée (s);Texte;Note\r\n");
+        for (role, ..) in self.progress() {
+            let name = self.doc.role(&role).map_or("Sans rôle", |r| &r.name);
+            for (lp, lines) in self.mute_lines(&role) {
+                for l in lines.into_iter().map(|i| &self.doc.lines[i]) {
+                    let time = format!("{:.1}", self.doc.rate.seconds(l.last_frame() - l.start())).replace('.', ",");
+                    let row = [cell(name, ';'), lp.map_or(String::new(), |n| n.to_string()), self.doc.rate.format(l.start()), time, cell(&l.clean_text(), ';'), cell(&l.note, ';')];
+                    o += &(row.join(";") + "\r\n");
+                }
+            }
+        }
         o
     }
 
@@ -895,14 +996,14 @@ impl App {
 
     fn found_panel(&mut self, ui: &mut Ui) {
         if self.rec.opening.is_some() {
-            ui.weak("Ouverture des prises…");
+            crate::views::note(ui, "Ouverture des prises…");
         }
         let mut choice = None;
         for f in &self.rec.found {
             ui.group(|ui| {
-                ui.label(format!("{} prise(s) d'un document disparu utilisent la même vidéo.", f.takes));
+                ui.label(format!("Prises d'un document disparu sur la même vidéo : {}.", f.takes));
                 if !f.doc.is_empty() {
-                    ui.weak(&f.doc);
+                    crate::views::note(ui, &f.doc);
                 }
                 if ui.button("Les associer à ce document").clicked() {
                     choice = Some(f.film.clone());
@@ -994,7 +1095,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.checkbox(&mut s.rec_countdown, "Décompte");
             ui.checkbox(&mut s.rec_beep, "Bips");
-            ui.checkbox(&mut s.rec_repeat, "Enchaîner").on_hover_text("Recommencer aussitôt une nouvelle prise, jusqu'à Échap");
+            ui.add_enabled(self.rec.what != What::Free, egui::Checkbox::new(&mut s.rec_repeat, "Enchaîner")).on_hover_text("Recommencer aussitôt une nouvelle prise, jusqu'à Échap");
         });
         ui.horizontal(|ui| {
             ui.label("Élan :");
@@ -1012,12 +1113,24 @@ impl App {
         ui.add_enabled_ui(!busy, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Enregistrer :");
-                ui.selectable_value(&mut self.rec.by_loop, false, "une phrase");
-                ui.selectable_value(&mut self.rec.by_loop, true, "une boucle");
-                if self.rec.by_loop {
-                    let shown = self.target().map(|t| t.name).unwrap_or_else(|_| "—".into());
+                ui.selectable_value(&mut self.rec.what, What::Line, "une phrase");
+                ui.selectable_value(&mut self.rec.what, What::Loop, "une boucle");
+                ui.selectable_value(&mut self.rec.what, What::Free, "librement").on_hover_text("D'ici jusqu'à ce que vous arrêtiez, même sans phrase dans la bande");
+            });
+            ui.horizontal(|ui| {
+                let free = self.rec.what == What::Free;
+                if self.rec.what != What::Line {
+                    ui.label("Rôle :");
+                    let shown = if free {
+                        self.rec.role.as_ref().and_then(|r| self.doc.role(r)).map_or("Aucun".into(), |r| r.name.clone())
+                    } else {
+                        self.target().map(|t| t.name).unwrap_or_else(|_| "—".into())
+                    };
                     let mut role = self.rec.role.clone();
                     egui::ComboBox::from_id_salt("rec_role").selected_text(shown).show_ui(ui, |ui| {
+                        if free {
+                            ui.selectable_value(&mut role, None, "Aucun");
+                        }
                         for r in &self.doc.roles {
                             ui.selectable_value(&mut role, Some(r.id.clone()), &r.name);
                         }
@@ -1027,20 +1140,20 @@ impl App {
             });
         });
         let running = match &self.rec.phase {
-            Phase::Counting { target, .. } | Phase::Rolling { target, .. } | Phase::Pause { target, .. } => Some(target.clone()),
+            Phase::Counting { target, .. } | Phase::Rolling { target, .. } | Phase::Rehearsing { target } | Phase::Pause { target, .. } => Some(target.clone()),
             Phase::Idle => None,
         };
         let target = running.map_or_else(|| self.target(), Ok);
         match &target {
             Ok(t) => {
-                let color = self.doc.role(&t.role).map_or(ui.visuals().text_color(), |r| rythmo::role_color(r.color, self.settings.dark));
+                let color = self.doc.role(&t.role).map_or(ui.visuals().text_color(), |r| rythmo::role_color(r.color, self.dark()));
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&t.name).color(color).strong());
                     ui.add(egui::Label::new(&t.label).truncate());
                 });
             }
             Err(e) => {
-                ui.weak(e);
+                crate::views::note(ui, e);
             }
         }
         let (text, fill) = if busy { ("■  Arrêter", Color32::from_rgb(110, 110, 115)) } else { ("⏺  Enregistrer", Color32::from_rgb(190, 40, 40)) };
@@ -1049,22 +1162,50 @@ impl App {
         if ui.add_enabled(can, b).on_hover_text(crate::command::key_label("Ctrl+Maj+R")).clicked() {
             cmds.push(Cmd::Record);
         }
+        ui.add_enabled_ui(!busy && target.is_ok(), |ui| {
+            ui.horizontal(|ui| {
+                if ui.add_enabled(target.as_ref().is_ok_and(|t| t.to.is_finite()), egui::Button::new("Répéter")).on_hover_text(format!("Sans enregistrer ({})", crate::command::key_label("Ctrl+Maj+P"))).clicked() {
+                    cmds.push(Cmd::Rehearse);
+                }
+                let s = &mut self.settings;
+                let before = s.rehearse_listen;
+                let name = |n: u8| ["avec la VO", "avec la VI", "sans le film"][n.min(2) as usize];
+                egui::ComboBox::from_id_salt("rehearse_listen").width(96.0).selected_text(name(before)).show_ui(ui, |ui| {
+                    for n in 0..3 {
+                        ui.selectable_value(&mut s.rehearse_listen, n, name(n));
+                    }
+                });
+                if s.rehearse_listen != before {
+                    s.save();
+                }
+                if ui.button("Réécouter").on_hover_text(format!("La prise retenue, sinon la dernière ({})", crate::command::key_label("Ctrl+Maj+L"))).clicked() {
+                    cmds.push(Cmd::Relisten);
+                }
+            });
+        });
     }
 
     fn takes_panel(&mut self, ui: &mut Ui) {
         let Ok(target) = self.target() else {
-            ui.weak("Les prises de la phrase ou de la boucle choisie s'affichent ici.");
+            crate::views::note(ui, "Les prises de la phrase ou de la boucle choisie s'affichent ici.");
             return;
         };
-        let own = |t: &Take| t.role == target.role && t.overlaps(target.from, target.to.max(target.from + 0.01));
+        let free = target.to.is_infinite();
+        let own = |t: &Take| if free { t.is_free() } else { t.role == target.role && t.overlaps(target.from, target.to.max(target.from + 0.01)) };
         let list: Vec<usize> = (0..self.rec.takes.len()).filter(|i| self.rec.takes[*i].state == State::Ready && own(&self.rec.takes[*i])).collect();
         if list.is_empty() {
-            ui.weak("Aucune prise pour l'instant.");
+            crate::views::note(ui, if free { "Placez-vous où la voix doit commencer, puis Enregistrer. Échap ou Espace l'arrête." } else { "Aucune prise pour l'instant." });
         }
         let mut act: Option<(String, Act)> = None;
         for i in list {
             let id = self.rec.takes[i].id.clone();
             let analysis = self.analysis_of(&id);
+            let old = self.outdated(&self.rec.takes[i]);
+            let place = free.then(|| {
+                let t = &self.rec.takes[i];
+                let who = t.role_name.strip_suffix(" (libre)").map_or(String::new(), |n| format!("{n}, "));
+                format!("{who}{}, {:.1} s", self.doc.rate.format(self.film_pos(t.from).round() as i64), t.to - t.from).replace('.', ",")
+            });
             let t = &mut self.rec.takes[i];
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -1089,6 +1230,9 @@ impl App {
                         }
                     });
                 });
+                if let Some(p) = place {
+                    ui.label(p);
+                }
                 ui.horizontal(|ui| {
                     ui.label("Décaler :").on_hover_text("Plus : la voix arrive plus tard");
                     let r = ui.add(egui::DragValue::new(&mut t.nudge).range(-5000..=5000).suffix(" ms"));
@@ -1099,9 +1243,17 @@ impl App {
                         let text = t.issues.split(',').map(qc::label).collect::<Vec<_>>().join(", ");
                         ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {text}"));
                     } else if let Some(l) = t.lufs {
-                        ui.weak(format!("{l:.0} LUFS"));
+                        crate::views::note(ui, format!("{l:.0} LUFS"));
                     }
                 });
+                if old {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(ui.visuals().warn_fg_color, "⚠ à refaire : le texte a changé");
+                        if ui.small_button("Garder telle quelle").on_hover_text("Cette prise convient aussi au nouveau texte").clicked() {
+                            act = Some((id.clone(), Act::TextOk));
+                        }
+                    });
+                }
                 if analysis.show(ui) {
                     act = Some((id.clone(), Act::Analyse));
                 }
@@ -1134,6 +1286,7 @@ impl App {
             }
             Some((id, Act::Status(v))) => self.with_store(|s| s.set_status(&id, v)),
             Some((id, Act::Trash(g))) => self.with_store(|s| s.trash(&id, g)),
+            Some((id, Act::TextOk)) => self.confirm_text(&id),
             Some((id, Act::Analyse)) => self.ask_analysis(&id),
             Some((id, Act::Nudge(n))) => self.with_store(|s| s.set_nudge(&id, n)),
             None => {}
@@ -1148,19 +1301,27 @@ impl App {
             self.rec.mute = Some((Instant::now(), n));
         }
         let mute = self.rec.mute.map_or(0, |m| m.1);
-        ui.weak(format!("{ready} prise(s), {} retenue(s), {mute} phrase(s) sans voix", self.rec.kept().len()));
+        crate::views::note(ui, format!("{}, {}, {} sans voix", rythmeo_core::count(ready, "prise"), rythmeo_core::count(self.rec.kept().len(), "retenue"), rythmeo_core::count(mute, "phrase")));
         egui::CollapsingHeader::new("Avancement").id_salt("rec_progress").show(ui, |ui| {
             let role = self.session_role();
             for (id, done, total) in self.progress() {
                 let name = self.doc.role(&id).map_or("Sans rôle".to_string(), |r| r.name.clone());
-                let text = format!("{name} : {done} / {total}");
+                let left = if done < total { format!(", environ {}", self.estimate(total - done)) } else { String::new() };
+                let text = format!("{name} : {done} / {total}{left}");
                 if role.as_deref() == Some(id.as_str()) { ui.strong(text) } else { ui.label(text) };
             }
             if let Some(role) = &role {
                 for (lp, lines) in self.mute_lines(role) {
-                    ui.weak(format!("{} : {} à faire", lp.map_or("Avant la 1re boucle".into(), |n| format!("Boucle {n}")), lines.len()));
+                    crate::views::note(ui, format!("{} : {} à faire", lp.map_or("Avant la 1re boucle".into(), |n| format!("Boucle {n}")), lines.len()));
                 }
             }
+            ui.horizontal(|ui| {
+                ui.label("Rythme prévu :");
+                let r = ui.add(egui::DragValue::new(&mut self.settings.plan_rate).range(1..=500).suffix(" phrases / h"));
+                if r.drag_stopped() || r.lost_focus() {
+                    self.settings.save();
+                }
+            });
             ui.horizontal(|ui| {
                 if ui.button("Phrase suivante sans voix").on_hover_text(crate::command::key_label("Ctrl+Maj+N")).clicked() {
                     cmds.push(Cmd::NextMute);
@@ -1192,8 +1353,8 @@ impl App {
                     if ui.button("Exporter les voix…").clicked() {
                         cmds.push(Cmd::ExportVoices);
                     }
-                    if ui.button("Maquette vidéo…").clicked() {
-                        cmds.push(Cmd::ExportMockup);
+                    if ui.button("Exporter la vidéo…").clicked() {
+                        cmds.push(Cmd::ExportMovie);
                     }
                 });
             }
@@ -1209,4 +1370,5 @@ enum Act {
     Trash(bool),
     Nudge(i64),
     Analyse,
+    TextOk,
 }

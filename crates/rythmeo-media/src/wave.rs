@@ -76,6 +76,11 @@ impl Wave {
         self.peaks.lock().unwrap().len()
     }
 
+    /// Toutes les crêtes, `RATE` par seconde.
+    pub fn peaks(&self) -> Vec<u8> {
+        self.peaks.lock().unwrap().clone()
+    }
+
     /// Passages où l'on parle, en secondes de fichier, hors de ceux de `taken`.
     pub fn speech(&self, taken: &[(f64, f64)]) -> Vec<(f64, f64)> {
         speech(&self.peaks.lock().unwrap(), taken)
@@ -148,7 +153,7 @@ fn fill(r: &mut impl Read, buf: &mut [u8]) -> usize {
 /// Racine carrée de la crête : la parole, peu forte, reste lisible.
 fn peaks_of(s16le: &[u8]) -> Vec<u8> {
     s16le.chunks(SAMPLES / RATE * 2).map(|c| {
-        let max = c.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs()).max().unwrap_or(0);
+        let max = c.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs()).max().unwrap_or(0);
         ((max as f32 / 32768.0).sqrt() * 255.0) as u8
     }).collect()
 }

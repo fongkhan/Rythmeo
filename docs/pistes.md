@@ -1,6 +1,6 @@
 # Pistes d'amélioration
 
-Classées par intérêt pour le travail de doublage, avec une idée de l'effort (S : un jour, M : quelques jours, L : davantage).
+Ce qui est déjà livré est dans les notes de version. Classées par intérêt pour le travail de doublage, avec une idée de l'effort (S : un jour, M : quelques jours, L : davantage).
 
 ## À vérifier avant tout
 
@@ -13,23 +13,15 @@ Classées par intérêt pour le travail de doublage, avec une idée de l'effort 
 | Piste | Intérêt | Effort |
 |---|---|---|
 | Détecteur de parole | Proposer les phrases même sous la musique ; aujourd'hui seul le volume compte | M |
-| Transcription, séparation des voix | Par un serveur, facultatif : trop lourd pour Rythmeo | à définir |
 | Pré-placement des labiales depuis le texte | Proposer les m, b, p et f, v à confirmer | L |
-
-## Écrire et vérifier
-
-| Piste | Intérêt | Effort |
-|---|---|---|
-| Deux textes par phrase (VO et VF) | Adapter en gardant la VO sous les yeux ; format à étendre sans gêner DetX | L |
-| Correcteur orthographique | Relecture | M |
 
 ## Enregistrer et livrer
 
 | Piste | Intérêt | Effort |
 |---|---|---|
-| Synchronisation externe (MTC ou LTC) | Suivre Pro Tools ou Reaper en studio | L |
-| Export vidéo avec la bande incrustée | Envoyer une maquette à un client | M |
-| Exports PDF et ASS | Livrables courants | M |
+| Export PDF | Livrable courant ; le script RTF s'imprime déjà en PDF | M |
+| Syllabes calées une à une | Chansons et génériques ; aujourd'hui, on cale par signes accrochés | M |
+| Plusieurs vidéos en un seul export | Une version par rôle ou par format sans relancer | S |
 
 ## Application
 
@@ -37,7 +29,6 @@ Classées par intérêt pour le travail de doublage, avec une idée de l'effort 
 |---|---|---|
 | Microsoft Store ou signature | Plus d'avertissement SmartScreen : voir [signature.md](signature.md) | S, démarche à faire |
 | Interface en anglais | Toucher d'autres studios | M |
-| Accessibilité | Lecteur d'écran sur la bande et la liste des phrases | M |
 | Décodage matériel | Copies de travail et 4K plus rapides | M |
 
 ## Autres plateformes
@@ -45,7 +36,7 @@ Classées par intérêt pour le travail de doublage, avec une idée de l'effort 
 | Plateforme | Ce qui convient | Ce qui bloque | Effort |
 |---|---|---|---|
 | macOS | Code adapté, `.dmg` construit par l'action GitHub | Essai par une personne sur un vrai Mac, signature et notarisation Apple (99 $/an) | S |
-| Linux | Idem | FFmpeg de la distribution, paquet AppImage ou Flatpak | M |
+| Linux | `.deb` et Flatpak construits et essayés sous écran virtuel | Essai par une personne sur un vrai bureau ; Flathub refuse les manifestes écrits avec une IA et demande une interface en anglais | S |
 | Android | Interface annoncée par eframe, cœur réutilisable | Boîtes de fichiers absentes (rfd), FFmpeg lancé comme programme séparé, aucune commande tactile | L |
 | iOS, iPadOS | Cœur réutilisable | Interface non prévue par eframe, lancer un programme séparé est interdit, GPL et App Store difficiles à concilier | L |
 

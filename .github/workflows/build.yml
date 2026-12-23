@@ -165,10 +165,55 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  linux:
+    if: github.event.repository.private == false
+    # La plus ancienne prise en charge : le paquet marche aussi sur les suivantes et sur Debian 12.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-ubuntu-22.04-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-ubuntu-22.04-
+
+      - name: Outils
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libasound2-dev libdbus-1-dev libxkbcommon-dev libwayland-dev ffmpeg hunspell hunspell-fr mesa-vulkan-drivers
+
+      - name: Tests
+        run: cargo test --locked --workspace -- --test-threads=1
+
+      - name: Paquet Debian
+        if: github.event_name != 'pull_request'
+        run: bash installer/linux/deb.sh
+
+      - name: Essai du paquet sur une Debian neuve
+        if: github.event_name != 'pull_request'
+        run: docker run --rm -v "$PWD:/src:ro" debian:12 bash -c 'bash /src/installer/linux/test.sh /src/dist/*.deb'
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request'
+        with:
+          name: linux
+          path: dist/*.deb
+          if-no-files-found: error
+          retention-days: 14
+
   draft:
-    # Un échec sur macOS ne bloque pas la version Windows.
+    # Un échec sur macOS ou Linux ne bloque pas la version Windows.
     if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/') && needs.build.result == 'success' }}
-    needs: [build, macos]
+    needs: [build, macos, linux]
     runs-on: windows-2025
     timeout-minutes: 15
     permissions:
@@ -180,6 +225,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           MACOS: ${{ needs.macos.result }}
+          LINUX: ${{ needs.linux.result }}
         run: |
           gh run download ${{ github.run_id }} -R ${{ github.repository }} -n setup -D dist
           if ($LASTEXITCODE -ne 0) { exit 1 }
@@ -189,6 +235,10 @@ jobs:
               if ($LASTEXITCODE -ne 0) { exit 1 }
             }
           }
+          if ($env:LINUX -eq 'success') {
+            gh run download ${{ github.run_id }} -R ${{ github.repository }} -n linux -D dist
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
 
       - name: Version en brouillon
         shell: pwsh
@@ -196,6 +246,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          $files = @(Get-Item dist/*.exe, dist/*.dmg -ErrorAction SilentlyContinue)
+          $files = @(Get-Item dist/*.exe, dist/*.dmg, dist/*.deb -ErrorAction SilentlyContinue)
           $files | ForEach-Object { "SHA-256 de ``$($_.Name)`` : ``$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())``"; '' } | Out-File notes.md -Encoding utf8
           gh release create $env:TAG @($files.FullName) -R ${{ github.repository }} --draft --verify-tag --title "Rythmeo $($env:TAG.Substring(1))" --generate-notes --notes-file notes.md

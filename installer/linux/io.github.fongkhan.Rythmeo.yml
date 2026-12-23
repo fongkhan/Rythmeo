@@ -1,0 +1,63 @@
+# Flatpak de Rythmeo, à distribuer nous-mêmes : voir flatpak.sh.
+# Écrit avec une IA : Flathub refuse un tel manifeste. Ne pas le lui proposer.
+id: io.github.fongkhan.Rythmeo
+# GNOME : FFmpeg, Hunspell et GTK 4 pour Zenity y sont déjà.
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: rythmeo
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  # Lecture et enregistrement des voix.
+  - --socket=pulseaudio
+  # Recherche de mise à jour, tablettes et DDD, toujours à la demande.
+  - --share=network
+  # Un projet retrouve sa vidéo, sa VI et ses prises à côté de lui, sans qu'on les ouvre une à une.
+  - --filesystem=home
+  - --filesystem=/media
+  - --filesystem=/run/media
+  - --filesystem=/mnt
+  # Jeton DDD dans le trousseau, écran allumé pendant la lecture.
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.freedesktop.ScreenSaver
+modules:
+  # Questions et messages.
+  - name: zenity
+    buildsystem: meson
+    config-opts:
+      - -Dmanpage=false
+      - -Dwebkitgtk=false
+    cleanup:
+      - /share/applications
+      - /share/icons
+      - /share/metainfo
+      - /share/help
+    sources:
+      - type: archive
+        url: https://download.gnome.org/sources/zenity/4.2/zenity-4.2.2.tar.xz
+        sha256: 019186a996096ef4fc356e21577b5673f5baa3a29ac8e3d608b753371c18018d
+  - name: rythmeo
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/rythmeo/cargo
+        CARGO_NET_OFFLINE: 'true'
+    build-commands:
+      - cargo build --locked --release -p rythmeo-app --bin rythmeo --example icon
+      - bash installer/linux/files.sh target/release /app
+      - python3 tools/licences.py $(uname -m)-unknown-linux-gnu THIRD-PARTY-linux.txt
+      - install -Dm644 -t /app/share/licenses/$FLATPAK_ID LICENSE THIRD-PARTY-linux.txt
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - target
+          - dist
+          - .git
+      - cargo-sources.json

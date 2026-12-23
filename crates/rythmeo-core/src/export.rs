@@ -22,14 +22,78 @@ pub fn subtitles_txt(doc: &Document) -> String {
 
 /// SRT, avec des temps relatifs au début de la vidéo.
 pub fn subtitles_srt(doc: &Document) -> String {
-    let t = |f: i64| {
-        let ms = (doc.rate.seconds(f - doc.header.timestamp).max(0.0) * 1000.0).round() as i64;
+    srt(doc, false, (0.0, f64::INFINITY), 0.0)
+}
+
+/// Phrases à lire : début et fin en secondes de film, texte, précédé du rôle si `names`.
+pub fn spoken(doc: &Document, names: bool) -> impl Iterator<Item = (f64, f64, String)> + '_ {
+    let sec = |f: i64| doc.rate.seconds(f - doc.header.timestamp);
+    doc.lines.iter().filter(|l| !l.clean_text().is_empty()).map(move |l| {
+        let out = end_of(doc, l);
+        let who = doc.role_of(l).filter(|_| names).map_or(String::new(), |r| format!("{} : ", r.name));
+        (sec(l.start()), sec(out), who + &l.clean_text())
+    })
+}
+
+/// SRT d'un passage du film, en secondes ; les temps partent de son début, retardés de `lead`.
+pub fn srt(doc: &Document, names: bool, (a, b): (f64, f64), lead: f64) -> String {
+    let t = |s: f64| {
+        let ms = ((s.clamp(a, b) - a + lead) * 1000.0).round() as i64;
         format!("{:02}:{:02}:{:02},{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
     };
     let mut o = String::new();
-    for (n, l) in doc.lines.iter().filter(|l| !l.clean_text().is_empty()).enumerate() {
-        let out = l.out().unwrap_or(l.last_frame() + 2 * doc.rate.fps as i64);
-        let _ = write!(o, "{}\r\n{} --> {}\r\n{}\r\n\r\n", n + 1, t(l.start()), t(out), l.clean_text());
+    for (n, (from, to, text)) in spoken(doc, names).filter(|x| x.1 > a && x.0 < b).enumerate() {
+        let _ = write!(o, "{}\r\n{} --> {}\r\n{text}\r\n\r\n", n + 1, t(from), t(to));
+    }
+    o
+}
+
+/// Sous-titres ASS : un style par rôle, à sa couleur.
+pub fn subtitles_ass(doc: &Document) -> String {
+    use crate::overlay::{bgr, cs, plain, time, STYLES};
+    let field = |s: &str| plain(s).replace(',', " ");
+    let mut o = format!("[Script Info]\r\nScriptType: v4.00+\r\nPlayResX: 1920\r\nPlayResY: 1080\r\nScaledBorderAndShadow: yes\r\n\r\n[V4+ Styles]\r\n{STYLES}\r\n");
+    // Nommés par leur numéro aussi : deux rôles peuvent s'écrire pareil une fois les virgules retirées.
+    let style = |l: &Line| l.role.as_ref().and_then(|r| doc.roles.iter().position(|x| x.id == *r)).map_or("Default".into(), |i| format!("{} {}", i + 1, field(&doc.roles[i].name)));
+    let names = std::iter::once(("Default".to_string(), [255; 3])).chain(doc.roles.iter().enumerate().map(|(i, r)| (format!("{} {}", i + 1, field(&r.name)), r.color)));
+    for (name, color) in names {
+        // Noir : le rôle n'a pas reçu de couleur. En sous-titre, il se lit mieux en blanc.
+        let color = if color == [0; 3] { [255; 3] } else { color };
+        let c = format!("&H00{}", bgr(color).trim_matches(['&', 'H']));
+        // Un contour clair autour des couleurs sombres.
+        let edge = if color.iter().map(|c| *c as u32).sum::<u32>() < 200 { "&H00FFFFFF" } else { "&H00000000" };
+        let _ = write!(o, "Style: {name},Arial,54,{c},{c},{edge},&H80000000,0,0,0,0,100,100,0,0,1,3,0,2,60,60,50,1\r\n");
+    }
+    o.push_str("\r\n[Events]\r\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\n");
+    let sec = |f: i64| doc.rate.seconds(f - doc.header.timestamp);
+    for l in doc.lines.iter().filter(|l| !l.clean_text().is_empty()) {
+        let (a, b) = (cs(sec(l.start())), cs(sec(end_of(doc, l))));
+        if b > a.max(0) {
+            let _ = write!(o, "Dialogue: 0,{},{},{},{},0,0,0,,{}\r\n", time(a.max(0)), time(b), style(l), field(doc.role_name(l)), plain(&l.clean_text()));
+        }
+    }
+    o
+}
+
+/// Fin d'une phrase ; ouverte, elle dure deux secondes après son dernier signe.
+fn end_of(doc: &Document, l: &Line) -> i64 {
+    l.out().unwrap_or(l.last_frame() + 2 * doc.rate.fps as i64)
+}
+
+/// Croisillé pour un tableur : une ligne par rôle, une colonne par boucle.
+pub fn crosstab_table(doc: &Document, sep: char) -> String {
+    let mut o = format!("Rôle{sep}Lignage{sep}Boucles");
+    for l in &doc.loops {
+        let _ = write!(o, "{sep}{}", l.number);
+    }
+    o.push_str("\r\n");
+    for r in &doc.roles {
+        let v = loops_of(doc, &r.id);
+        let _ = write!(o, "{}{sep}{}{sep}{}", crate::stats::cell(&r.name, sep), line_count(doc, &r.id), v.len());
+        for i in 0..doc.loops.len() {
+            let _ = write!(o, "{sep}{}", if v.contains(&i) { "X" } else { "" });
+        }
+        o.push_str("\r\n");
     }
     o
 }
@@ -296,6 +360,25 @@ mod tests {
     #[test]
     fn txt() {
         assert_eq!(subtitles_txt(&doc()), "\r\n 00:00:41:00  00:00:42:00\r\nSalut toi\r\n");
+    }
+
+    #[test]
+    fn styled_subtitles_and_a_crosstab_for_spreadsheets() {
+        let mut d = doc();
+        d.roles[0].name = "Zoé, {x}".into();
+        d.roles[0].color = [255, 0, 16];
+        let t = subtitles_ass(&d);
+        assert!(t.contains("Style: 1 Zoé  (x),Arial,54,&H001000FF,&H001000FF,&H00000000,"), "{t}");
+        assert!(t.contains("Dialogue: 0,0:00:01.00,0:00:02.00,1 Zoé  (x),Zoé  (x),0,0,0,,Salut toi\r\n"), "{t}");
+        d.roles[0].color = [0; 3];
+        assert!(subtitles_ass(&d).contains("Style: 1 Zoé  (x),Arial,54,&H00FFFFFF,&H00FFFFFF,&H00000000,"), "sans couleur : blanc");
+        d.add_loop(1100).unwrap();
+        assert_eq!(crosstab_table(&d, ';'), "Rôle;Lignage;Boucles;1;2\r\nZoé, {x};1;1;X;\r\n");
+    }
+
+    #[test]
+    fn a_late_start_moves_the_subtitles() {
+        assert!(super::srt(&doc(), false, (0.5, 9.0), 3.0).contains("00:00:03,500 --> 00:00:04,500"));
     }
 
     #[test]

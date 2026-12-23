@@ -29,7 +29,7 @@ pub fn decode(bytes: &[u8]) -> String {
 }
 
 fn utf16(b: &[u8], f: fn([u8; 2]) -> u16) -> String {
-    let v: Vec<u16> = b.chunks_exact(2).map(|c| f([c[0], c[1]])).collect();
+    let v: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| f([c[0], c[1]])).collect();
     String::from_utf16_lossy(&v)
 }
 
@@ -117,6 +117,9 @@ fn mark_ns<'a>(root: Node<'a, 'a>) -> Option<&'a str> {
     if ours { Some(DDD_NS) } else { root.descendants().find_map(|n| n.lookup_namespace_uri(Some("ddd"))) }
 }
 
+/// Espace de noms des notes et du texte VO, écrits seulement s'il y en a.
+const NS: &str = "urn:rythmeo:detx:1";
+
 /// Marques d'un élément : (nom, valeur).
 fn marks(n: Node, ns: Option<&str>) -> Vec<(String, String)> {
     n.attributes().filter(|a| ns.is_some() && a.namespace() == ns).map(|a| (a.name().to_string(), a.value().to_string())).collect()
@@ -147,6 +150,8 @@ fn load_line(n: Node, doc: &Document) -> Option<Line> {
     if !other.is_empty() {
         l.ddd = Some(LineExt { id: take(&mut other, "id"), tmp: take(&mut other, "tmp"), other, was: None });
     }
+    l.note = n.attribute((NS, "note")).unwrap_or("").to_string();
+    l.vo = n.attribute((NS, "vo")).unwrap_or("").to_string();
     let mut len = 0;
     for c in n.children().filter(Node::is_element) {
         match c.tag_name().name() {
@@ -220,6 +225,9 @@ pub fn store(doc: &Document, version: &str) -> String {
     if let Some(d) = marked {
         let _ = write!(o, " xmlns:ddd=\"{}\"", esc(&d.ns));
         store_marks(&mut o, &[("export", &d.export)], &d.other);
+    }
+    if doc.lines.iter().any(|l| !l.note.is_empty() || !l.vo.is_empty()) {
+        let _ = write!(o, " xmlns:rythmeo=\"{NS}\"");
     }
     o += ">\n\n  <header>\n";
     element(&mut o, "cappella", &[("version", version)], "");
@@ -321,6 +329,11 @@ fn store_line(o: &mut String, l: &Line, rate: Rate, marked: bool) {
     }
     if let Some(d) = l.ddd.as_ref().filter(|_| marked) {
         store_marks(o, &[("id", &d.id), ("tmp", &d.tmp)], &d.other);
+    }
+    for (name, v) in [("note", &l.note), ("vo", &l.vo)] {
+        if !v.is_empty() {
+            let _ = write!(o, " rythmeo:{name}=\"{}\"", esc(v));
+        }
     }
     o.push_str(">\n");
     let chars: Vec<char> = l.text.chars().collect();

@@ -20,6 +20,12 @@ Réglages Système > Confidentialité et sécurité > « Ouvrir quand même ».
 Cmd remplace Ctrl et Option remplace Alt ; remplacer est en Cmd + Option + F. Les chiffres se tapent avec ou sans pavé numérique.
 F11 et les touches de fonction peuvent être réservées par le système (Réglages Système > Clavier).
 
+### Linux
+
+Ubuntu 22.04, Debian 12 et leurs suivantes, 64 bits : `sudo apt install ./rythmeo_x.y.z_amd64.deb`. FFmpeg vient de la distribution.
+Ailleurs (Fedora, Arch, openSUSE…) : `flatpak install --user rythmeo_x.y.z_x86_64.flatpak`. FFmpeg et le dictionnaire français y sont déjà ; la lecture à voix haute, non.
+Rythmeo ne sait pas encore placer l'écran comédien sur un second écran sous Linux : il s'ouvre dans une fenêtre, à déplacer soi-même.
+
 ## Tablettes
 
 Affichage > Tablettes > « Partager sur le réseau local » affiche une adresse et un code QR : la bande et l'image s'ouvrent, en lecture seule,
@@ -37,6 +43,7 @@ Rien n'est téléchargé sans accord. L'installateur reçu n'est lancé que si s
 
 Voix > Enregistrement des voix ouvre le panneau et le micro ; le fermer ferme le micro. Placez-vous sur une phrase (ou dans une boucle),
 puis Ctrl + Maj + R : après le décompte, la bande défile deux secondes avant la phrase et la prise s'arrête seule. Échap l'arrête avant.
+Voix > Enregistrer une voix libre n'a besoin d'aucune phrase : la prise part de la tête de lecture et dure jusqu'à Échap.
 Portez un casque, sinon le micro capte aussi le son du film. Pour entendre le film sans les voix, associez un fichier VI (Fichier).
 
 Les prises sont dans `film.prises`, à côté de `film.detx` : déplacez les deux ensemble. Une copie de secours reste dans

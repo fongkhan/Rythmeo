@@ -8,15 +8,20 @@ mod ddd;
 mod dialogs;
 mod files;
 mod icon;
+mod sync;
 #[cfg(target_os = "macos")]
 mod mac;
 mod monitors;
+mod movie;
+mod native;
 mod package;
+mod prefs;
 mod rec;
 mod remote;
 mod rythmo;
 mod settings;
 mod transport;
+mod typing;
 mod updates;
 #[cfg(test)]
 mod ui_tests;
@@ -32,6 +37,8 @@ fn main() -> eframe::Result {
     let file = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
+            // Relie la fenêtre à son icône et à son nom dans les bureaux Linux.
+            .with_app_id("io.github.fongkhan.Rythmeo")
             .with_title("Rythmeo")
             .with_inner_size([1360.0, 860.0])
             .with_min_inner_size([800.0, 520.0])

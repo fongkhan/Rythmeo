@@ -565,7 +565,7 @@ impl App {
         ui.strong(file_label(&s.media));
         let size = std::fs::metadata(&s.media).map_or(0, |m| m.len());
         let size = if size < 1_000_000_000 { format!("{} Mo", size.div_ceil(1_000_000)) } else { super::decimal(size as f64 / 1e9, 2) + " Go" };
-        ui.weak(format!("{size}, {} phrases", self.doc.lines.len()));
+        crate::views::note(ui, format!("{size}, {} phrases", self.doc.lines.len()));
         ui.add_space(6.0);
         let mut act: Option<fn(&mut App)> = None;
         let mut answer = Answer::None;
@@ -598,13 +598,13 @@ impl App {
                 }
                 ui.add_space(4.0);
                 let video = if s.remux { "l'image et le son de la vidéo, avec son timecode pour seule métadonnée" } else { "la vidéo telle quelle, avec ses métadonnées (dont son timecode)" };
-                ui.weak(format!("Partiront : {video}, sous un nom neutre ; puis la détection, sans chemin de cet ordinateur. La vidéo reste dans le projet jusqu'à ce que vous l'y supprimiez."));
+                crate::views::note(ui, format!("Partiront : {video}, sous un nom neutre ; puis la détection, sans chemin de cet ordinateur. La vidéo reste dans le projet jusqu'à ce que vous l'y supprimiez."));
                 if s.remux {
                     let why = if s.attached { "Ce fichier porte une pièce jointe, que DDD refuse" } else { "DDD ne reçoit pas ce format" };
-                    ui.weak(format!("{why} : l'image et le son sont d'abord remis en Matroska, sans perte. Il faut autant de place libre que la vidéo."));
+                    crate::views::note(ui, format!("{why} : l'image et le son sont d'abord remis en Matroska, sans perte. Il faut autant de place libre que la vidéo."));
                 }
                 if self.doc.export_id().is_some() {
-                    ui.weak("Cette détection a déjà été envoyée : une nouvelle vidéo sera créée.");
+                    crate::views::note(ui, "Cette détection a déjà été envoyée : une nouvelle vidéo sera créée.");
                 }
                 if let Some(text) = too_long(s) {
                     ui.colored_label(ui.visuals().warn_fg_color, text);
@@ -615,7 +615,7 @@ impl App {
             }
             Stage::Upload(t) => {
                 t.bar(ui);
-                ui.weak("Vous pouvez fermer cette boîte et continuer à travailler. Après une coupure, l'envoi reprend où il en était.");
+                crate::views::note(ui, "Vous pouvez fermer cette boîte et continuer à travailler. Après une coupure, l'envoi reprend où il en était.");
                 if ui.button("Interrompre").clicked() {
                     act = Some(|a| a.ddd.send = None);
                 }
@@ -624,7 +624,7 @@ impl App {
                 ui.label(format!("Le projet a déjà cette vidéo (n° {video})."));
                 let lines = s.projects.iter().flat_map(|p| &p.videos).find(|v| v.id == *video).and_then(|v| v.lines).unwrap_or(0);
                 if lines > 0 {
-                    ui.colored_label(ui.visuals().warn_fg_color, format!("Elle a déjà {lines} réplique(s). Seules celles de la préparation automatique peuvent être remplacées."));
+                    ui.colored_label(ui.visuals().warn_fg_color, format!("Elle a déjà {}. Seules celles de la préparation automatique peuvent être remplacées.", rythmeo_core::count(lines as usize, "réplique")));
                 }
                 // Au contrat 1, un document déjà envoyé ne peut pas renvoyer sa détection.
                 if self.doc.export_id().is_none() && ui.button("Se servir de celle-là").clicked() {
@@ -653,7 +653,7 @@ impl App {
                 let erase = &v.erase;
                 show_preview(ui, v);
                 if *erase > 0 {
-                    ui.colored_label(ui.visuals().warn_fg_color, format!("{erase} réplique(s) de la préparation automatique du site seront effacées."));
+                    ui.colored_label(ui.visuals().warn_fg_color, format!("Répliques de la préparation automatique du site qui seront effacées : {erase}."));
                 }
                 if ui.button(if *erase > 0 { "Effacer et envoyer la détection" } else { "Envoyer la détection" }).clicked() {
                     act = Some(|a| {
@@ -776,10 +776,10 @@ impl App {
 fn show_preview(ui: &mut Ui, v: &Preview) {
     ui.label(format!("DDD créera : {}.", v.counts.iter().map(|(n, x)| format!("{x} {n}")).collect::<Vec<_>>().join(", ")));
     if v.reused > 0 {
-        ui.label(format!("DDD reprendra {} rôle(s) déjà dans le projet.", v.reused));
+        ui.label(format!("DDD reprendra {} déjà dans le projet.", rythmeo_core::count(v.reused as usize, "rôle")));
     }
     if v.removed > 0 && v.removed != v.erase {
-        ui.colored_label(ui.visuals().warn_fg_color, format!("DDD supprimera {} réplique(s).", v.removed));
+        ui.colored_label(ui.visuals().warn_fg_color, format!("DDD supprimera {}.", rythmeo_core::count(v.removed as usize, "réplique")));
     }
     if let Some(f) = v.fps {
         let f = if f.fract() == 0.0 { format!("{f}") } else { super::decimal(f, 3) };

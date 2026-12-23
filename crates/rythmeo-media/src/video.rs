@@ -221,7 +221,7 @@ impl Worker {
             vf.push_str("yadif=0:-1:0,");
         }
         vf.push_str(&format!("scale={}:{}:flags=bilinear", self.width, self.height));
-        c.args(["-map", "0:V:0", "-an", "-sn", "-vf", &vf, "-fps_mode", "passthrough", "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"]);
+        c.args(["-map", "0:V:0", "-an", "-sn", "-vf", &vf, crate::fps_mode(), "passthrough", "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"]);
         let mut child = c.spawn().map_err(|e| format!("FFmpeg est introuvable ({e})."))?;
         let out = child.stdout.take().unwrap();
         Ok(Stream { child, out, next: start, started_at: start })

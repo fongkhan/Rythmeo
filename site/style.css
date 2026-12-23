@@ -78,9 +78,9 @@ main > section:not(.ouverture) { padding-block: var(--vide) 0; }
 .essai-texte { display: inline-block; transform-origin: 0 50%; }
 .essai input { display: block; width: 100%; height: 44px; margin: 0; background: transparent; appearance: none; cursor: ew-resize; }
 .essai input::-webkit-slider-runnable-track { height: 44px; }
-.essai input::-webkit-slider-thumb { appearance: none; width: 28px; height: 44px; border: 0; border-radius: 0; background: var(--synchro); clip-path: polygon(50% 6%, 100% 50%, 70% 50%, 70% 92%, 30% 92%, 30% 50%, 0 50%); }
+.essai input::-webkit-slider-thumb { appearance: none; width: 28px; height: 44px; border: 0; border-radius: 0; background: var(--synchro); clip-path: polygon(50% 6%, 100% 50%, 70% 50%, 70% 80%, 100% 80%, 100% 94%, 0 94%, 0 80%, 30% 80%, 30% 50%, 0 50%); }
 .essai input::-moz-range-track { height: 44px; background: transparent; }
-.essai input::-moz-range-thumb { width: 28px; height: 44px; border: 0; border-radius: 0; background: var(--synchro); clip-path: polygon(50% 6%, 100% 50%, 70% 50%, 70% 92%, 30% 92%, 30% 50%, 0 50%); }
+.essai input::-moz-range-thumb { width: 28px; height: 44px; border: 0; border-radius: 0; background: var(--synchro); clip-path: polygon(50% 6%, 100% 50%, 70% 50%, 70% 80%, 100% 80%, 100% 94%, 0 94%, 0 80%, 30% 80%, 30% 50%, 0 50%); }
 html:not(.js) .essai input { display: none; }
 
 main > .voix { margin-top: var(--vide); padding-block: var(--vide) !important; background: var(--nuit); color: var(--clair); }

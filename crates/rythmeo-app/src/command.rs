@@ -11,14 +11,14 @@ pub enum Cmd {
     ImportDetection, ImportRoles, ImportSubtitles, ExportScript, ExportSubtitles, OpenVideo, OpenAudio, Properties, Quit,
     Undo, Redo, Cut, Copy, Paste, SelectAll, Find, Replace,
     TrackStep(i8), Track(u8), Sign(SignKind), Loop, Shot, MoveSign(i64), Delete, DeleteSign, Attach(i64), Detach, DetachAll,
-    ChangeKind(SignKind), ToggleEdit, Cancel, DeleteLine, MoveTrack(u8), Off, SetRole(Option<String>), Roles,
+    ChangeKind(SignKind), ToggleEdit, Cancel, DeleteLine, Split, Join, MoveTrack(u8), Off, SetRole(Option<String>), Roles,
     DetectShots, DetectLines, Verify, Stats, Shift, Prefs,
-    PlayPause, PlayLoop, ReplayLine, Play(f64), Stop, Step(i64), Seconds(i64), Sign1(i8), Line(i8), RoleLine(i8), LoopStep(i8),
+    PlayPause, PlayLoop, ReplayLine, ListenAround(i64), EditNext, LineNotes, Play(f64), Stop, Step(i64), Seconds(i64), Sign1(i8), Line(i8), RoleLine(i8), LoopStep(i8),
     Timestamp, Goto, Mark, DeleteMark, GotoFrame(i64),
-    ToggleText, ToggleGrid, ToggleWave, Fullscreen, Zoom(f32), Deinterlace, HighQuality, ControlScreen, Tablets, ActorScreen(Option<usize>), ActorOff, ActorAtStart, ActorImage, ActorRole(Option<String>), ActorZoom(f32),
-    SwapAudio, Volume(f32), Mute, Shortcuts, About, FindNext, AudioTrack(usize), OptimizeVideo, ClearCache, Notes, Website, Updates, CheckUpdates,
+    ToggleText, ToggleGrid, ToggleWave, ToggleOverview, ToggleSignBar, Fullscreen, Zoom(f32), Deinterlace, HighQuality, ControlScreen, Tablets, ActorScreen(Option<usize>), ActorOff, ActorAtStart, ActorImage, ActorNext, ActorRole(Option<String>), ActorZoom(f32),
+    SwapAudio, Speak, SpeakVo, Palette, Reveal, Respell { line: usize, from: usize, to: usize, text: String }, Learn(String), Volume(f32), Mute, Shortcuts, About, FindNext, AudioTrack(usize), OptimizeVideo, ClearCache, Notes, Website, Updates, CheckUpdates,
     Reaction(char),
-    VoicePanel, Record, HearTakes, ExportVoices, ExportMockup, ImportTakes, NextMute, SessionPlan,
+    VoicePanel, Record, RecordFree, ShiftPicked, HearTakes, ExportVoices, ExportMovie, ExportCrosstab, ImportTakes, NextMute, SessionPlan, SessionSheet, ExportTtal, Conform, Sync, Rehearse, Relisten,
     DddAccount, DddSend, DddWorks, Hear(crate::ddd::Heard),
 }
 
@@ -52,9 +52,19 @@ pub fn shortcut(key: Key, m: Modifiers, edit: bool) -> Option<Cmd> {
         (Key::U, true, false, false) => Off,
         (Key::R, true, false, false) => Roles,
         (Key::R, true, true, false) => Record,
+        (Key::P, true, true, false) => Rehearse,
+        (Key::L, true, true, false) => Relisten,
         (Key::N, true, true, false) => NextMute,
         (Key::G, true, false, false) => Goto,
         (Key::M, true, false, false) => Mute,
+        (Key::J, true, false, false) => ListenAround(-1),
+        (Key::L, true, false, false) => ListenAround(1),
+        (Key::I, true, false, false) => LineNotes,
+        (Key::K, true, false, false) => Palette,
+        (Key::K, true, true, false) => Split,
+        (Key::K, true, false, true) => Join,
+        (Key::T, true, false, false) => Speak,
+        (Key::Enter, false, true, false) => EditNext,
         (Key::Backspace, false, false, true) => Undo,
         (Key::F3, false, false, false) => FindNext,
         (Key::PageDown, false, _, false) => Seconds(if s { 10 } else { 1 }),
@@ -128,7 +138,8 @@ pub const CUSTOM: &[(&str, &str)] = &[
     ("Piste précédente", "Ctrl+Up"), ("Piste suivante", "Ctrl+Down"), ("Aller au timecode", "Ctrl+G"), ("Marquer la position", "Ctrl+D"),
     ("Enregistrer une voix / Arrêter", "Ctrl+Maj+R"), ("Phrase suivante sans voix", "Ctrl+Maj+N"),
     ("Texte", "Ctrl+Alt+F9"), ("Grille et signes", "Ctrl+Alt+F10"), ("Plein écran", "Alt+Enter"), ("Couper le son", "Ctrl+M"),
-    ("Basculer VI / VO", "F2"), ("Raccourcis clavier", "F1"),
+    ("Basculer VI / VO", "F2"), ("Raccourcis clavier", "F1"), ("Rechercher une commande", "Ctrl+K"), ("Lire la phrase à voix haute", "Ctrl+T"),
+    ("Répéter", "Ctrl+Maj+P"), ("Réécouter la prise", "Ctrl+Maj+L"), ("Écouter juste avant", "Ctrl+J"), ("Écouter juste après", "Ctrl+L"), ("Note et texte VO", "Ctrl+I"), ("Scinder la phrase", "Ctrl+Maj+K"), ("Réunir avec la suivante", "Ctrl+Alt+K"), ("Valider et phrase suivante", "Maj+Enter"),
 ];
 
 /// Combinaison écrite comme dans `CUSTOM` et les réglages.
@@ -142,9 +153,9 @@ pub fn parse(s: &str) -> Option<(Key, Modifiers)> {
     let key = Key::from_name(parts.pop()?)?;
     for p in parts {
         match p {
-            "Ctrl" => m = m | Modifiers::COMMAND,
-            "Alt" => m = m | Modifiers::ALT,
-            "Maj" => m = m | Modifiers::SHIFT,
+            "Ctrl" => m |= Modifiers::COMMAND,
+            "Alt" => m |= Modifiers::ALT,
+            "Maj" => m |= Modifiers::SHIFT,
             _ => return None,
         }
     }
@@ -255,11 +266,11 @@ fn mac_label(s: &str) -> String {
 pub const HELP: &[(&str, &[(&str, &str)])] = &[
     ("Fichier", &[
         ("Nouveau / Ouvrir", "Ctrl + N / Ctrl + O"), ("Enregistrer", "Ctrl + S"), ("Enregistrer sous", "Ctrl + Maj + S"),
-        ("Enregistrer une copie", "Ctrl + Alt + S"), ("Propriétés", "Ctrl + P"), ("Ouvrir une image", "Ctrl + Maj + V"),
+        ("Enregistrer une copie", "Ctrl + Alt + S"), ("Propriétés", "Ctrl + P"), ("Ouvrir une vidéo ou un son", "Ctrl + Maj + V"),
         ("Exporter script et croisillé", "Ctrl + E"), ("Exporter les sous-titres", "Ctrl + Maj + E"),
     ]),
     ("Navigation", &[
-        ("Lecture / Pause", "Up ou Espace"), ("Lecture arrière / Pause", "Down"), ("Lire en boucle la phrase ou la boucle", "K"), ("Réécouter la phrase avec élan", "Maj + K"), ("Enregistrer une voix / Arrêter", "Ctrl + Maj + R"), ("Phrase suivante sans voix", "Ctrl + Maj + N"), ("Image précédente / suivante", "Alt + Left / Alt + Right"),
+        ("Lecture / Pause", "Up ou Espace"), ("Lecture arrière / Pause", "Down"), ("Lire en boucle la phrase ou la boucle", "K"), ("Réécouter la phrase avec élan", "Maj + K"), ("Écouter ½ s avant / après", "Ctrl + J / Ctrl + L"), ("Enregistrer une voix / Arrêter", "Ctrl + Maj + R"), ("Répéter / Réécouter la prise", "Ctrl + Maj + P / Ctrl + Maj + L"), ("Phrase suivante sans voix", "Ctrl + Maj + N"), ("Image précédente / suivante", "Alt + Left / Alt + Right"),
         ("Signe précédent / suivant", "← / →"), ("Phrase précédente / suivante", "F9 / F10"),
         ("… du rôle courant", "Ctrl + F9 / Ctrl + F10"), ("Boucle précédente / suivante", "F11 / F12"),
         ("Aller au timecode", "Ctrl + G"), ("Marquer la position", "Ctrl + D"),
@@ -275,14 +286,14 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
         ("Accrocher le caractère", "Ctrl + Alt + ← / →"), ("Décrocher tous les signes", "Ctrl + Maj + D"),
     ]),
     ("Phrase et texte", &[
-        ("Ouvrir / éditer / fermer la phrase", "Entrée"), ("Réaction : maintenir pendant la lecture", "A E R T U I…"), ("Annuler la saisie", "Échap"), ("Supprimer la phrase", "Ctrl + Suppr"),
+        ("Ouvrir / éditer / fermer la phrase", "Entrée"), ("Valider et passer à la suivante", "Maj + Enter"), ("Note et texte VO", "Ctrl + I"), ("Scinder la phrase / Réunir avec la suivante", "Ctrl + Maj + K / Ctrl + Alt + K"), ("Réaction : maintenir pendant la lecture", "A E R T U I…"), ("Annuler la saisie", "Échap"), ("Effacer un mot", "Ctrl + Retour arrière"), ("Choisir plusieurs phrases, dans la liste", "Ctrl + clic / Maj + clic"), ("Supprimer la phrase", "Ctrl + Suppr"),
         ("Accrocher au signe précédent / suivant", "² / &"), ("Retour à la ligne", "Ctrl + Entrée"),
         ("Rôles (puis 1 à 9 pour choisir)", "Ctrl + R"), ("Voix off", "Ctrl + U"), ("Rechercher / suivant", "Ctrl + F / F3"), ("Remplacer", "Ctrl + H"), ("Vérifier", "F4"),
         ("Annuler / Rétablir", "Ctrl + Z / Ctrl + Y"),
     ]),
     ("Affichage et son", &[
         ("Texte", "Ctrl + Alt + F9"), ("Grille et signes", "Ctrl + Alt + F10"), ("Plein écran", "Alt + Enter"),
-        ("Zoom", "+ / -  ou  Ctrl + molette"), ("± 1 image / ± 1 s sur la bande", "Molette / Maj + molette"), ("Volume", "Ctrl + + / -"), ("Couper le son", "Ctrl + M"), ("Basculer VI / VO", "F2"), ("Raccourcis clavier", "F1"),
+        ("Zoom", "+ / -  ou  Ctrl + molette"), ("± 1 image / ± 1 s sur la bande", "Molette / Maj + molette"), ("Volume", "Ctrl + + / -"), ("Couper le son", "Ctrl + M"), ("Basculer VI / VO", "F2"), ("Lire la phrase à voix haute", "Ctrl + T"), ("Rechercher une commande", "Ctrl + K"), ("Raccourcis clavier", "F1"),
     ]),
 ];
 

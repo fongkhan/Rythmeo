@@ -14,11 +14,14 @@ struct Block {
     data: Vec<f32>,
 }
 
+type Tap = Box<dyn FnMut(Instant, &[f32]) + Send>;
+
 #[derive(Default)]
 struct Shared {
     /// Crête depuis la dernière lecture.
     peak: AtomicU32,
     sink: Mutex<Option<Sender<Block>>>,
+    tap: Mutex<Option<Tap>>,
     failed: AtomicBool,
 }
 
@@ -80,6 +83,11 @@ impl Mic {
         self.shared.failed.load(Relaxed)
     }
 
+    /// Fait suivre chaque bloc capté, avec l'instant de son premier échantillon.
+    pub fn tap(&self, f: impl FnMut(Instant, &[f32]) + Send + 'static) {
+        *self.shared.tap.lock().unwrap() = Some(Box::new(f));
+    }
+
     /// Commence une prise. `base` absente : la prise va directement en secours.
     pub fn record(&self, base: Option<PathBuf>, places: &Places, film: &str, doc: &str, take: Take) -> Recording {
         let (tx, rx) = channel::<Block>();
@@ -113,6 +121,9 @@ impl Shared {
     fn receive(&self, at: Instant, data: Vec<f32>) {
         let p = data.iter().fold(0f32, |m, x| m.max(x.abs()));
         self.peak.fetch_max(p.to_bits(), Relaxed);
+        if let Some(f) = self.tap.lock().unwrap().as_mut() {
+            f(at, &data);
+        }
         if let Some(s) = self.sink.lock().unwrap().as_ref() {
             let _ = s.send(Block { at, data });
         }

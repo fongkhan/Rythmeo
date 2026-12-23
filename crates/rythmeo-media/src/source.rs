@@ -67,9 +67,9 @@ fn decode(path: &Path, seek: Option<f64>, frames: i64) -> Option<Vec<Vec<u8>>> {
         c.args(["-ss", &format!("{s:.6}")]);
     }
     c.arg("-i").arg(path).args(["-map", "0:V:0", "-an", "-sn", "-frames:v", &frames.to_string()]);
-    c.args(["-vf", &format!("scale={W}:{H}:flags=area"), "-fps_mode", "passthrough", "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1"]);
+    c.args(["-vf", &format!("scale={W}:{H}:flags=area"), crate::fps_mode(), "passthrough", "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1"]);
     let out = c.output().ok()?;
-    let v: Vec<Vec<u8>> = out.stdout.chunks_exact(W * H).map(<[u8]>::to_vec).collect();
+    let v: Vec<Vec<u8>> = out.stdout.as_chunks::<{ W * H }>().0.iter().map(|c| c.to_vec()).collect();
     (!v.is_empty()).then_some(v)
 }
 

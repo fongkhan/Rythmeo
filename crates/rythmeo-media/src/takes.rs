@@ -72,6 +72,10 @@ pub struct Take {
     pub state: State,
 }
 
+/// Début du rôle d'une voix libre, enregistrée hors des phrases ; l'identifiant du rôle suit, s'il y en a un.
+/// Aucun rôle d'un document ne commence par une étoile : aucune phrase ne prend ces voix pour les siennes.
+pub const FREE: &str = "*libre";
+
 /// Vrai pour un même passage : au moins la moitié du plus court. Deux voisines qui se mordent un peu restent deux passages.
 fn same_place(a: (f64, f64), b: (f64, f64)) -> bool {
     a.0 < b.1 && b.0 < a.1 && 2.0 * (a.1.min(b.1) - a.0.max(b.0)) >= (a.1 - a.0).min(b.1 - b.0)
@@ -87,6 +91,15 @@ impl Take {
     }
     pub fn duration(&self) -> f64 {
         self.frames as f64 / self.rate.max(1) as f64
+    }
+    pub fn is_free(&self) -> bool {
+        self.role.starts_with(FREE)
+    }
+    /// Une voix libre s'ouvre sans fin (`to` = `from`) : elle dure autant que son son.
+    fn close(&mut self) {
+        if self.to <= self.from {
+            self.to = (self.start + self.duration()).max(self.from + 0.01);
+        }
     }
 }
 
@@ -155,7 +168,8 @@ fn connect(path: &Path, twin: bool) -> Result<Connection, String> {
         }
         // À part des prises : une version plus ancienne ne la voit pas.
         db.execute_batch("create table if not exists analysis (take text primary key, result text not null);
-            create table if not exists actor (take text primary key, name text not null)")?;
+            create table if not exists actor (take text primary key, name text not null);
+            create table if not exists said (take text primary key, text text not null)")?;
         Ok(None)
     };
     match open().map_err(say)? {
@@ -227,7 +241,13 @@ fn merge_analyses(from: &Connection, to: &Connection) -> rusqlite::Result<()> {
     for (take, name) in rows {
         to.execute("insert or ignore into actor select ?1, ?2 where exists (select 1 from take where id = ?1 and state < 3)", [&take, &name])?;
     }
-    for table in ["analysis", "actor"] {
+    // Le texte dit à la prise ; s'il a été confirmé des deux côtés, celui d'ici reste.
+    let mut q = from.prepare("select take, text from said")?;
+    let rows: Vec<(String, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    for (take, text) in rows {
+        to.execute("insert or ignore into said select ?1, ?2 where exists (select 1 from take where id = ?1 and state < 3)", [&take, &text])?;
+    }
+    for table in ["analysis", "actor", "said"] {
         to.execute(&format!("delete from {table} where take in (select id from take where state = 3)"), [])?;
     }
     Ok(())
@@ -455,7 +475,7 @@ impl Store {
             lost += merge(other, &mut db).unwrap_or(0);
         }
         if lost > 0 {
-            notes.push(format!("{lost} prise(s) n'ont pas pu être relues entièrement."));
+            notes.push(format!("Prises qui n'ont pas pu être relues entièrement : {lost}."));
         }
         drop(twin);
         set_meta(&db, "film", &film)?;
@@ -628,9 +648,10 @@ impl Store {
         Ok(())
     }
 
-    /// Numéro de la prochaine prise de ce rôle sur ce passage.
+    /// Numéro de la prochaine prise de ce rôle sur ce passage. Les voix libres se suivent, où qu'elles soient.
     pub fn next_number(&self, role: &str, from: f64, to: f64) -> i64 {
-        1 + self.takes().iter().filter(|t| t.role == role && t.overlaps(from, to)).map(|t| t.number).max().unwrap_or(0)
+        let free = role.starts_with(FREE);
+        1 + self.takes().iter().filter(|t| if free { t.is_free() } else { t.role == role && t.overlaps(from, to) }).map(|t| t.number).max().unwrap_or(0)
     }
 
     fn update(&self, sql: &str, p: impl rusqlite::Params) -> Result<(), String> {
@@ -663,6 +684,15 @@ impl Store {
 
     pub fn set_actor(&self, id: &str, name: &str) -> Result<(), String> {
         self.update("insert or replace into actor values (?1, ?2)", [id, name])
+    }
+
+    /// Texte des phrases au moment de chaque prise, quand il est connu.
+    pub fn said(&self) -> std::collections::HashMap<String, String> {
+        self.by_take("select take, text from said")
+    }
+
+    pub fn set_said(&self, id: &str, text: &str) -> Result<(), String> {
+        self.update("insert or replace into said values (?1, ?2)", [id, text])
     }
 
     fn by_take(&self, sql: &str) -> std::collections::HashMap<String, String> {
@@ -705,7 +735,7 @@ impl Store {
     /// Efface le son des prises à la corbeille. Renvoie leur nombre.
     pub fn empty_trash(&mut self) -> Result<usize, String> {
         let tx = self.db.transaction().map_err(say)?;
-        for table in ["chunk", "analysis", "actor"] {
+        for table in ["chunk", "analysis", "actor", "said"] {
             tx.execute(&format!("delete from {table} where take in (select id from take where state = 2)"), []).map_err(say)?;
         }
         let n = tx.execute("update take set state = 3, touched = ?1 where state = 2", [now()]).map_err(say)?;
@@ -737,11 +767,12 @@ impl Store {
             let frames = stored(&self.db, &id).map_err(say)?;
             // Rien n'a été capté : il n'y a rien à garder.
             let state = if frames == 0 { 3 } else { 1 };
-            self.db.execute("update take set state = ?2, frames = ?3, touched = ?4 where id = ?1", params![id, state, frames, now()]).map_err(say)?;
+            self.db.execute("update take set state = ?2, frames = ?3, touched = ?4, t_to = case when t_to > t_from then t_to else max(t_from + 0.01, start + ?3 * 1.0 / rate) end where id = ?1",
+                params![id, state, frames, now()]).map_err(say)?;
             n += (frames > 0) as usize;
         }
         if n > 0 {
-            self.notes.push(format!("{n} prise(s) interrompue(s) ont été retrouvées."));
+            self.notes.push(format!("Prises interrompues retrouvées : {n}."));
         }
         Ok(())
     }
@@ -770,7 +801,7 @@ impl Store {
             }
         }
         if n > 0 {
-            self.notes.push(format!("{n} prise(s) de secours ont été réintégrées."));
+            self.notes.push(format!("Prises de secours réintégrées : {n}."));
         }
         Ok(())
     }
@@ -891,7 +922,7 @@ pub fn encode(s: &[f32]) -> Vec<u8> {
 }
 
 pub fn decode(b: &[u8]) -> Vec<f32> {
-    b.chunks_exact(3).map(|c| (i32::from_le_bytes([0, c[0], c[1], c[2]]) >> 8) as f32 / 8_388_607.0).collect()
+    b.as_chunks::<3>().0.iter().map(|c| (i32::from_le_bytes([0, c[0], c[1], c[2]]) >> 8) as f32 / 8_388_607.0).collect()
 }
 
 // ---- Écriture d'une prise --------------------------------------------------
@@ -917,7 +948,7 @@ impl Writer {
         let db = base.and_then(|b| connect(b, false).ok()).filter(|d| insert(d, &take).is_ok());
         let mut w = Writer { db, take, film: film.into(), doc: doc.into(), rescue: places.rescue.clone(), pending: Vec::new(), wav: None, written: 0 };
         if w.db.is_none() {
-            w.to_rescue();
+            w.switch_to_rescue();
         }
         w
     }
@@ -950,7 +981,7 @@ impl Writer {
                 self.written += n;
                 return;
             }
-            self.to_rescue();
+            self.switch_to_rescue();
         }
         if let Some(f) = &mut self.wav {
             use std::io::Write;
@@ -961,7 +992,7 @@ impl Writer {
     }
 
     /// Passe en secours, en reprenant ce que la base contient déjà.
-    fn to_rescue(&mut self) {
+    fn switch_to_rescue(&mut self) {
         use std::io::Write;
         let before = self.written;
         let mut start = Vec::new();
@@ -1000,14 +1031,15 @@ impl Writer {
         self.flush();
         self.take.start = start.unwrap_or(self.take.start);
         self.take.frames = self.written;
+        self.take.close();
         if let Some(db) = &self.db {
             let state = if self.written == 0 { 3 } else { 1 };
-            let done = db.execute("update take set state = ?2, frames = ?3, start = ?4, touched = ?5 where id = ?1",
-                params![self.take.id, state, self.written as i64, self.take.start, now()]);
+            let done = db.execute("update take set state = ?2, frames = ?3, start = ?4, touched = ?5, t_to = ?6 where id = ?1",
+                params![self.take.id, state, self.written as i64, self.take.start, now(), self.take.to]);
             if done.is_ok() {
                 return if self.written == 0 { Finished::Empty } else { Finished::Stored(self.take.id) };
             }
-            self.to_rescue();
+            self.switch_to_rescue();
         }
         use std::io::{Seek, SeekFrom, Write};
         match self.wav.take() {
@@ -1071,6 +1103,7 @@ fn restore(db: &mut Connection, mut t: Take, pcm: &[u8]) -> Result<(), String> {
     if t.frames == 0 {
         return Err("vide".into());
     }
+    t.close();
     let tx = db.transaction().map_err(say)?;
     tx.execute("delete from chunk where take = ?1", [&t.id]).map_err(say)?;
     tx.execute("delete from take where id = ?1", [&t.id]).map_err(say)?;
@@ -1138,13 +1171,13 @@ mod tests {
         let id = record(&s, &p, &take("a", 4.0, 5.0), 48000);
         s.keep(&id, true).unwrap();
         let start = s.takes()[0].start;
-        s.shift(&[id.clone()], 2.0);
+        s.shift(std::slice::from_ref(&id), 2.0);
         let t = s.takes().remove(0);
         assert_eq!((t.start, t.from, t.to, t.parts[0]), (start + 2.0, 6.0, 7.0, (6.0, 7.0)));
         drop(s);
         let mut s = open(&p, &doc);
         assert_eq!(s.takes()[0].from, 4.0, "document abandonné : la prise aussi");
-        s.shift(&[id.clone()], 2.0);
+        s.shift(std::slice::from_ref(&id), 2.0);
         s.settle().unwrap();
         s.settle().unwrap();
         assert_eq!(s.takes()[0].from, 6.0, "une seule fois");
@@ -1235,6 +1268,37 @@ mod tests {
     }
 
     #[test]
+    fn free_takes_last_as_long_as_their_sound() {
+        let d = dir("libre");
+        let (p, doc) = (Places::new(&d.join("data")), d.join("film.detx"));
+        let free = |from: f64| Take { role: FREE.into(), to: from, parts: Vec::new(), ..take("", from, from) };
+        let s = open(&p, &doc);
+        let a = record(&s, &p, &free(10.0), 5 * 48_000);
+        let t = s.takes().into_iter().find(|t| t.id == a).unwrap();
+        assert!((t.to - 13.01).abs() < 1e-6, "{t:?}");
+        assert_eq!(s.next_number(&format!("{FREE}:zoe"), 500.0, f64::INFINITY), 2, "numérotées à la suite, partout");
+        assert_eq!(s.next_number("zoe", 10.0, 12.0), 1);
+        // Plantage pendant une voix libre.
+        let mut w = Writer::new(Some(s.base()), &p, &s.film, "", free(20.0));
+        w.push(&ramp(4 * 48_000));
+        std::mem::forget(w.db.take());
+        drop(w);
+        s.db.execute("update take set touched = touched - 20000 where state = 0", []).unwrap();
+        // Base refusée pendant une autre.
+        let mut w = Writer::new(Some(s.base()), &p, &s.film, "", free(30.0));
+        w.push(&ramp(30_000));
+        w.db.as_ref().unwrap().execute_batch("pragma query_only = 1").unwrap();
+        w.push(&ramp(3 * 48_000 - 30_000));
+        assert!(matches!(w.finish(None), Finished::Rescued(_)));
+        drop(s);
+        let s = open(&p, &doc);
+        let ends: Vec<f64> = s.takes().iter().map(|t| (t.to * 100.0).round() / 100.0).collect();
+        assert_eq!(ends, [13.01, 22.0, 31.0]);
+        drop(s);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
     fn damaged_bases_are_rebuilt() {
         let d = dir("abimee");
         let (p, doc) = (Places::new(&d.join("data")), d.join("film.detx"));
@@ -1317,10 +1381,12 @@ mod tests {
         s.set_analysis(&ids[1], "b").unwrap();
         s.set_analysis(&ids[1], "c").unwrap();
         ids.iter().for_each(|i| s.set_actor(i, "Zoé").unwrap());
+        ids.iter().for_each(|i| s.set_said(i, "Bonjour").unwrap());
         s.trash(&ids[0], true).unwrap();
         s.empty_trash().unwrap();
         assert!(s.analyses().len() == 1 && s.analyses()[&ids[1]] == "c");
         assert!(s.actors().len() == 1 && s.actors()[&ids[1]] == "Zoé");
+        assert!(s.said().len() == 1 && s.said()[&ids[1]] == "Bonjour");
         let base = s.base().to_path_buf();
         drop(s);
         // La base locale perdue, la jumelle les rend.
@@ -1328,6 +1394,7 @@ mod tests {
         let s = open(&p, &doc);
         assert!(s.analyses().len() == 1 && s.analyses()[&ids[1]] == "c");
         assert!(s.actors().len() == 1 && s.actors()[&ids[1]] == "Zoé");
+        assert!(s.said().len() == 1 && s.said()[&ids[1]] == "Bonjour");
         // Une boucle analysée plus avant complète la jumelle.
         s.set_analysis(&ids[1], "c, d").unwrap();
         drop(s);

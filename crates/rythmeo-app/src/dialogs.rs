@@ -24,6 +24,13 @@ pub struct RoleThen {
 }
 
 pub enum Dialog {
+    /// Recherche d'une commande ; `all` : tous les menus, relevés à l'ouverture.
+    Palette { query: String, sel: usize, all: Vec<crate::views::Entry> },
+    Ttal { lang: String, original: String },
+    Sync(Box<Settings>, Option<(Vec<String>, Vec<String>)>),
+    /// Scènes en images, phrases qui s'en vont, phrases à vérifier.
+    Conform { path: std::path::PathBuf, scenes: Vec<(i64, i64, i64)>, gone: usize, check: usize },
+    LineNotes { line: usize, note: String, vo: String },
     Goto(String),
     Timestamp(String),
     Mark(String),
@@ -33,11 +40,15 @@ pub enum Dialog {
     EditRole { role: Box<Role>, new: bool, then: RoleThen, error: String },
     Photo { role: Box<Role>, new: bool, then: RoleThen, from: Option<egui::Pos2>, to: Option<egui::Pos2> },
     ImportRoles { roles: Vec<(bool, Role)> },
-    Subtitles { name: String, cues: Vec<Cue>, tc: String, earlier: bool, opt: subtitles::Options },
+    Subtitles { name: String, cues: Vec<Cue>, tc: String, earlier: bool, opt: subtitles::Options, vo: bool },
     Properties { tab: usize, header: Box<Header>, first_loop: i32 },
-    Export { opt: ScriptOptions },
+    /// `each` : un fichier par rôle.
+    Export { opt: ScriptOptions, each: bool },
+    /// Export du film.
+    Movie(Box<crate::movie::Form>),
     Shots { done: i64, count: usize, found: Vec<i64>, message: String },
-    Shift { tc: String, left: bool, error: String, before: Box<Document> },
+    /// `only` : phrases à décaler, toute la rythmo si vide.
+    Shift { tc: String, left: bool, error: String, before: Box<Document>, only: Vec<usize> },
     Prefs(Box<Settings>),
     Verify(Vec<Problem>),
     Stats(Vec<RoleStats>),
@@ -69,6 +80,7 @@ impl Dialog {
     pub fn export() -> Self {
         Dialog::Export {
             opt: ScriptOptions { front_page: true, crosstab: true, roles: RoleList::Loops, script: ScriptKind::Classic, tc_out: false, role: None },
+            each: false,
         }
     }
     pub fn subtitles(path: &std::path::Path, cues: Vec<Cue>) -> Self {
@@ -78,6 +90,7 @@ impl Dialog {
             cues,
             tc: "00:00:00:00".into(),
             earlier: false,
+            vo: false,
         }
     }
     pub fn properties(d: &Document) -> Self {
@@ -86,11 +99,11 @@ impl Dialog {
     pub fn shots() -> Self {
         Dialog::Shots { done: 0, count: 0, found: Vec::new(), message: "Cliquez sur « Démarrer » pour lancer la détection.".into() }
     }
-    pub fn shift(d: &Document) -> Self {
-        Dialog::Shift { tc: "00:00:00:00".into(), left: false, error: String::new(), before: Box::new(d.clone()) }
+    pub fn shift(d: &Document, only: Vec<usize>) -> Self {
+        Dialog::Shift { tc: "00:00:00:00".into(), left: false, error: String::new(), before: Box::new(d.clone()), only }
     }
-    pub fn import_roles() -> Option<Self> {
-        let p = rfd::FileDialog::new().add_filter("Fichier DetX", &["detx", "det"]).pick_file()?;
+    pub fn import_roles(dir: Option<PathBuf>) -> Option<Self> {
+        let p = files::starting(rfd::FileDialog::new(), dir).add_filter("Fichier DetX", &["detx", "det"]).pick_file()?;
         match files::read_document(&p) {
             Ok(d) => Some(Dialog::ImportRoles { roles: d.roles.into_iter().map(|r| (true, r)).collect() }),
             Err(e) => {
@@ -103,7 +116,12 @@ impl Dialog {
     fn title(&self) -> &'static str {
         match self {
             Dialog::Goto(_) => "Aller au timecode",
-            Dialog::Timestamp(_) => "Changer le timestamp",
+            Dialog::Palette { .. } => "Rechercher une commande",
+            Dialog::LineNotes { .. } => "Note et texte VO",
+            Dialog::Ttal { .. } => "Exporter en TTAL",
+            Dialog::Sync(..) => "Suivre un timecode externe",
+            Dialog::Conform { .. } => "Suivre un nouveau montage",
+            Dialog::Timestamp(_) => "Timecode de départ",
             Dialog::Mark(_) => "Marquer cette position",
             Dialog::Bookmarks => "Positions",
             Dialog::Find { replace: false } => "Rechercher",
@@ -115,6 +133,7 @@ impl Dialog {
             Dialog::Subtitles { .. } => "Importer des sous-titres",
             Dialog::Properties { .. } => "Propriétés",
             Dialog::Export { .. } => "Formatage du document",
+            Dialog::Movie(_) => "Exporter la vidéo",
             Dialog::Shots { .. } => "Détection de plans automatique",
             Dialog::Shift { .. } => "Décalage de la rythmo",
             Dialog::Prefs(_) => "Préférences",
@@ -148,15 +167,19 @@ fn fresh_enter(ui: &Ui) -> bool {
     ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Enter, pressed: true, repeat: false, .. })))
 }
 
+/// Taille minimale des boutons qui ferment une boîte.
+const BUTTON: Vec2 = Vec2::new(96.0, 30.0);
+
 pub fn buttons(ui: &mut Ui, ok: &str, enter: bool) -> Answer {
     let mut a = Answer::None;
     ui.add_space(8.0);
     ui.separator();
     ui.horizontal(|ui| {
-        if ui.button(ok).clicked() || (enter && fresh_enter(ui)) {
+        ui.spacing_mut().button_padding = Vec2::new(18.0, 6.0);
+        if ui.add(crate::views::primary(ok).min_size(BUTTON)).clicked() || (enter && fresh_enter(ui)) {
             a = Answer::Ok;
         }
-        if ui.button("Annuler").clicked() {
+        if ui.add(egui::Button::new("Annuler").min_size(BUTTON)).clicked() {
             a = Answer::Cancel;
         }
     });
@@ -188,7 +211,7 @@ fn qr(ui: &mut Ui, text: &str, size: f32) {
 pub fn close_button(ui: &mut Ui) -> Answer {
     ui.add_space(8.0);
     ui.separator();
-    if ui.button("Fermer").clicked() { Answer::Cancel } else { Answer::None }
+    if ui.horizontal(|ui| ui.add(egui::Button::new("Fermer").min_size(BUTTON))).inner.clicked() { Answer::Cancel } else { Answer::None }
 }
 
 /// Champ texte qui prend le focus à l'ouverture.
@@ -227,7 +250,7 @@ fn photo(ui: &mut Ui, role: &Role, size: f32) {
             ui.add(egui::Image::new(&t).max_size(Vec2::splat(size)));
         }
         None => {
-            ui.weak("Photo illisible (conservée)");
+            crate::views::note(ui, "Photo illisible (conservée)");
         }
     }
 }
@@ -273,14 +296,18 @@ impl App {
                         });
                         None
                     }
-                    Dialog::Shift { before, .. } => {
+                    Dialog::Shift { before, only, .. } => {
                         self.doc = *before;
+                        self.picked = only.iter().map(|&i| self.place_of(i)).collect();
                         None
                     }
                     _ => None,
                 };
             }
             Answer::Ok => self.dialog = self.accept(d),
+        }
+        if let Some(c) = self.chosen.take() {
+            self.run(c, ctx);
         }
     }
 
@@ -390,12 +417,45 @@ impl App {
                 }
                 None
             }
-            Dialog::Subtitles { name, cues, tc, earlier, mut opt } => {
+            Dialog::Ttal { lang, original } => {
+                (self.settings.ttal_lang, self.settings.ttal_original) = (lang.trim().into(), original.trim().into());
+                self.settings.save();
+                self.export_ttal(lang.trim(), original.trim());
+                None
+            }
+            Dialog::Sync(s, _) => {
+                self.settings = *s;
+                self.settings.save();
+                self.follow();
+                None
+            }
+            Dialog::Conform { path, scenes, .. } => {
+                if let Some((gone, check)) = self.edit(|d| Ok(d.conform(&scenes))) {
+                    self.say(format!("Nouveau montage suivi. Phrases retirées : {gone}. À vérifier : {check}."));
+                    self.set_video(&path, false);
+                }
+                None
+            }
+            Dialog::LineNotes { line, note, vo } => {
+                self.edit(|d| {
+                    let l = d.lines.get_mut(line).ok_or("Cette phrase n'existe plus.")?;
+                    (l.note, l.vo) = (note.trim().into(), vo.trim().into());
+                    Ok(())
+                });
+                None
+            }
+            Dialog::Subtitles { name, cues, tc, earlier, mut opt, vo } => {
                 let Some(n) = self.doc.rate.parse(&tc) else {
                     self.say("Décalage incorrect.");
-                    return Some(Dialog::Subtitles { name, cues, tc, earlier, opt });
+                    return Some(Dialog::Subtitles { name, cues, tc, earlier, opt, vo });
                 };
                 opt.offset = if earlier { -n } else { n };
+                if vo {
+                    if let Some((n, lost)) = self.edit(|d| Ok(d.import_vo(&cues, opt))) {
+                        self.say(format!("Texte VO : {} en face d'une phrase, {lost} sans phrase.", rythmeo_core::count(n, "réplique")));
+                    }
+                    return None;
+                }
                 if let Some(r) = self.edit(|d| Ok(d.import_subtitles(&cues, opt))) {
                     let mut m = format!("{} phrases ajoutées", r.added);
                     if r.roles > 0 {
@@ -429,10 +489,12 @@ impl App {
                 }
                 None
             }
-            Dialog::Export { opt } => {
-                self.export_script(&opt);
+            Dialog::Export { opt, each } => {
+                if each && opt.script != ScriptKind::None { self.export_scripts(&opt) } else { self.export_script(&opt) }
                 None
             }
+            // Choix du fichier abandonné : les réglages restent à l'écran.
+            Dialog::Movie(f) => (!self.movie_chosen(&f)).then_some(Dialog::Movie(f)),
             Dialog::Shots { found, .. } => {
                 self.shot_job = None;
                 let ts = self.doc.header.timestamp;
@@ -449,15 +511,17 @@ impl App {
             Dialog::Preparing { path, adopt, .. } => {
                 self.proxy_job = None;
                 let proxy = source::proxy_path(&crate::settings::proxy_dir(), &path);
-                match probe::probe_video(&path) {
-                    Ok(i) => self.show_video(&path, &proxy, &i, adopt),
+                let (file, turn) = (path.clone(), self.media_turn);
+                self.later(move || probe::probe_video(&file), move |app, info| match info {
+                    _ if app.media_turn != turn => {}
+                    Ok(i) => app.show_video(&path, &proxy, &i, adopt),
                     Err(e) => files::warn(&e),
-                }
+                });
                 None
             }
-            Dialog::Shift { tc, left, error, before } => {
+            Dialog::Shift { tc, left, error, before, only } => {
                 if !error.is_empty() {
-                    return Some(Dialog::Shift { tc, left, error, before });
+                    return Some(Dialog::Shift { tc, left, error, before, only });
                 }
                 // Le décalage est déjà appliqué en direct.
                 if self.doc != *before {
@@ -472,7 +536,7 @@ impl App {
                 self.settings.save();
                 None
             }
-            Dialog::Bookmarks | Dialog::Verify(_) | Dialog::Stats(_) | Dialog::Shortcuts { .. } | Dialog::Notes | Dialog::About | Dialog::Tablets { .. } | Dialog::AskUpdates | Dialog::Update { .. } => None,
+            Dialog::Palette { .. } | Dialog::Bookmarks | Dialog::Verify(_) | Dialog::Stats(_) | Dialog::Shortcuts { .. } | Dialog::Notes | Dialog::About | Dialog::Tablets { .. } | Dialog::AskUpdates | Dialog::Update { .. } => None,
             Dialog::DddAccount(_) | Dialog::DddSend | Dialog::DddWorks | Dialog::DddConsent { .. } | Dialog::DddActor { .. } => None,
             Dialog::Proposals(list) => {
                 self.add_proposals(list);
@@ -500,6 +564,93 @@ impl App {
                 focused(ui, s, 140.0);
                 buttons(ui, "OK", true)
             }
+            Dialog::Ttal { lang, original } => {
+                ui.set_width(420.0);
+                egui::Grid::new("ttal").num_columns(2).show(ui, |ui| {
+                    ui.label("Langue du texte :");
+                    ui.add(egui::TextEdit::singleline(lang).desired_width(80.0));
+                    ui.end_row();
+                    ui.label("Langue originale :");
+                    ui.add(egui::TextEdit::singleline(original).desired_width(80.0));
+                    ui.end_row();
+                });
+                crate::views::note(ui, "Codes de langue : fr, en, es, pt-BR… Le fichier contient le texte, les rôles, la VO et vos notes. Il est compatible avec les fichiers publiés par Netflix ; leur outil de validation n'a pas été essayé.");
+                buttons(ui, "Exporter…", !lang.trim().is_empty())
+            }
+            Dialog::Sync(s, seen) => {
+                ui.set_width(440.0);
+                let (inputs, ports) = seen.get_or_insert_with(|| (rythmeo_media::mic::list(), rythmeo_media::sync::midi_ports()));
+                ui.radio_value(&mut s.sync_midi, false, "LTC : un son, par une entrée audio");
+                ui.radio_value(&mut s.sync_midi, true, "MTC : par un port MIDI");
+                ui.add_space(6.0);
+                if s.sync_midi {
+                    if ports.is_empty() {
+                        ui.colored_label(ui.visuals().warn_fg_color, "Aucun port MIDI. Entre deux logiciels du même ordinateur, il faut un port MIDI virtuel.");
+                    }
+                    egui::ComboBox::from_id_salt("sync-midi").width(320.0).selected_text(s.sync_port.as_deref().unwrap_or("Choisissez…")).show_ui(ui, |ui| {
+                        for p in ports.iter() {
+                            ui.selectable_value(&mut s.sync_port, Some(p.clone()), p);
+                        }
+                    });
+                } else {
+                    egui::ComboBox::from_id_salt("sync-son").width(320.0).selected_text(s.sync_input.as_deref().unwrap_or("Entrée du système")).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut s.sync_input, None, "Entrée du système");
+                        for p in inputs.iter() {
+                            ui.selectable_value(&mut s.sync_input, Some(p.clone()), p);
+                        }
+                    });
+                    let mut n = s.sync_channel + 1;
+                    ui.horizontal(|ui| {
+                        ui.label("Voie :");
+                        ui.add(egui::DragValue::new(&mut n).range(1..=64));
+                    });
+                    s.sync_channel = n - 1;
+                }
+                ui.add_space(6.0);
+                crate::views::note(ui, "Rythmeo lit, s'arrête et se place avec la station. Coupez le son d'un des deux pour ne pas l'entendre en double. Une prise lancée dans Rythmeo garde la main jusqu'à sa fin.");
+                buttons(ui, "Suivre", !s.sync_midi || s.sync_port.is_some())
+            }
+            Dialog::Conform { scenes, gone, check, .. } => {
+                ui.set_width(460.0);
+                ui.label(format!("{} dans le nouveau montage :", rythmeo_core::count(scenes.len(), "scène retrouvée")));
+                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                    egui::Grid::new("scenes").num_columns(3).striped(true).show(ui, |ui| {
+                        for (a, b, n) in scenes.iter() {
+                            ui.monospace(self.doc.rate.format(*a));
+                            ui.monospace(self.doc.rate.format(*b));
+                            let d = n - a;
+                            let secs = self.doc.rate.seconds(d.abs());
+                            ui.label(match d.signum() {
+                                0 => "à la même place".into(),
+                                1 => format!("{secs:.2} s plus tard"),
+                                _ => format!("{secs:.2} s plus tôt"),
+                            }.replace('.', ","));
+                            ui.end_row();
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                if *gone > 0 {
+                    ui.colored_label(ui.visuals().warn_fg_color, format!("Phrases retirées, leur scène n'y est plus : {gone}."));
+                }
+                if *check > 0 {
+                    ui.label(format!("Phrases à cheval sur une coupe, marquées d'une note : {check}."));
+                }
+                crate::views::note(ui, "Ctrl + Z annule le tout. Enregistrez ensuite sous un nouveau nom pour garder l'ancien montage.");
+                buttons(ui, "Suivre ce montage", true)
+            }
+            Dialog::LineNotes { line, note, vo } => {
+                ui.set_width(440.0);
+                if let Some(l) = self.doc.lines.get(*line) {
+                    ui.strong(l.clean_text());
+                }
+                ui.label("Texte VO :");
+                ui.add(egui::TextEdit::multiline(vo).desired_rows(2).desired_width(430.0));
+                ui.label("Note :");
+                ui.add(egui::TextEdit::multiline(note).desired_rows(3).desired_width(430.0));
+                crate::views::note(ui, "Gardés dans le projet, jamais envoyés à DDD. Visibles sur la bande de travail, pas sur l'écran comédien.");
+                buttons(ui, "OK", false)
+            }
             Dialog::Timestamp(s) => {
                 ui.label("Timecode de la première image de la vidéo. La rythmo ne bouge pas.");
                 focused(ui, s, 140.0);
@@ -516,7 +667,7 @@ impl App {
                 let mut del = None;
                 egui::ScrollArea::vertical().max_height(300.0).min_scrolled_height(300.0).show(ui, |ui| {
                     if self.doc.bookmarks.is_empty() {
-                        ui.weak("Aucune position marquée.");
+                        crate::views::note(ui, "Aucune position marquée.");
                     }
                     for (i, b) in self.doc.bookmarks.iter().enumerate() {
                         ui.horizontal(|ui| {
@@ -611,11 +762,11 @@ impl App {
                         ui.set_width(260.0);
                         egui::ScrollArea::vertical().max_height(320.0).min_scrolled_height(320.0).show(ui, |ui| {
                             if self.doc.roles.is_empty() {
-                                ui.weak("Aucun rôle. Cliquez sur « Nouveau ».");
+                                crate::views::note(ui, "Aucun rôle. Cliquez sur « Nouveau ».");
                             }
                             for (k, r) in self.doc.roles.iter().enumerate() {
                                 let n = if k < 9 { format!("{}   ", k + 1) } else { "     ".into() };
-                                let t = egui::RichText::new(format!("{n}{}  ({})", r.name, self.doc.lines_of(&r.id))).color(crate::rythmo::role_color(r.color, self.settings.dark));
+                                let t = egui::RichText::new(format!("{n}{}  ({})", r.name, self.doc.lines_of(&r.id))).color(crate::rythmo::role_color(r.color, self.dark()));
                                 let resp = ui.selectable_label(sel.as_deref() == Some(&r.id), t);
                                 if resp.clicked() {
                                     *sel = Some(r.id.clone());
@@ -708,7 +859,7 @@ impl App {
             Dialog::Photo { from, to, .. } => {
                 ui.label("Tracez un rectangle autour du visage.");
                 let Some((_, t)) = &self.textures[0] else {
-                    ui.weak("Image en cours de chargement…");
+                    crate::views::note(ui, "Image en cours de chargement…");
                     return buttons(ui, "OK", false);
                 };
                 let s = t.size_vec2();
@@ -745,7 +896,7 @@ impl App {
                 });
                 buttons(ui, "Importer", true)
             }
-            Dialog::Subtitles { name, cues, tc, earlier, opt } => {
+            Dialog::Subtitles { name, cues, tc, earlier, opt, vo } => {
                 ui.set_min_width(440.0);
                 ui.strong(name.as_str());
                 let roles: std::collections::BTreeSet<&str> = cues.iter().filter_map(|c| c.role.as_deref()).collect();
@@ -775,10 +926,14 @@ impl App {
                     ui.radio_value(earlier, false, "plus tard");
                     ui.radio_value(earlier, true, "plus tôt");
                 });
-                ui.add_enabled(!roles.is_empty(), egui::Checkbox::new(&mut opt.roles, "Créer les rôles et les attribuer"));
-                ui.checkbox(&mut opt.strip_sdh, "Retirer les indications [musique], (rires), ♪");
                 if !self.doc.lines.is_empty() {
-                    ui.weak("Les phrases existantes sont gardées ; une réplique qui en chevauche une va sur une piste libre.");
+                    ui.radio_value(vo, false, "Ajouter des phrases");
+                    ui.radio_value(vo, true, "Remplir le texte VO des phrases déjà posées");
+                }
+                ui.add_enabled(!roles.is_empty() && !*vo, egui::Checkbox::new(&mut opt.roles, "Créer les rôles et les attribuer"));
+                ui.checkbox(&mut opt.strip_sdh, "Retirer les indications [musique], (rires), ♪");
+                if !self.doc.lines.is_empty() && !*vo {
+                    crate::views::note(ui, "Les phrases existantes sont gardées ; une réplique qui en chevauche une va sur une piste libre.");
                 }
                 buttons(ui, "Importer", true)
             }
@@ -835,19 +990,19 @@ impl App {
                                 ui.label(l);
                                 ui.add(egui::TextEdit::singleline(s).desired_width(300.0));
                                 if ui.button("Parcourir…").clicked() {
-                                    if let Some(p) = rfd::FileDialog::new().pick_file() {
+                                    if let Some(p) = files::starting(rfd::FileDialog::new(), self.media_dir()).pick_file() {
                                         *s = p.display().to_string();
                                     }
                                 }
                                 ui.end_row();
                             }
                         });
-                        ui.weak(format!("Cadence : {}   Timestamp : {}", self.doc.rate, self.doc.rate.format(h.timestamp)));
+                        crate::views::note(ui, format!("Cadence : {}   Timecode de départ : {}", self.doc.rate, self.doc.rate.format(h.timestamp)));
                     }
                 }
                 buttons(ui, "OK", false)
             }
-            Dialog::Export { opt } => {
+            Dialog::Export { opt, each } => {
                 ui.strong("Présentation");
                 ui.checkbox(&mut opt.front_page, "Page de garde");
                 ui.checkbox(&mut opt.crosstab, "Croisillé");
@@ -862,9 +1017,12 @@ impl App {
                 ui.radio_value(&mut opt.script, ScriptKind::Classic, "Script classique");
                 ui.radio_value(&mut opt.script, ScriptKind::Documentary, "Script documentaire");
                 ui.checkbox(&mut opt.tc_out, "TC Out");
-                ui.horizontal(|ui| {
-                    ui.label("Rôle :");
-                    role_combo(ui, "export_role", &self.doc, &mut opt.role);
+                ui.add_enabled_ui(opt.script != ScriptKind::None, |ui| {
+                    ui.checkbox(each, "Un fichier par rôle, avec ses seules répliques");
+                    ui.add_enabled_ui(!*each, |ui| ui.horizontal(|ui| {
+                        ui.label("Rôle :");
+                        role_combo(ui, "export_role", &self.doc, &mut opt.role);
+                    }));
                 });
                 buttons(ui, "Exporter…", true)
             }
@@ -916,18 +1074,21 @@ impl App {
                 });
                 a
             }
-            Dialog::Shift { tc, left, error, before } => {
+            Dialog::Shift { tc, left, error, before, only } => {
+                if !only.is_empty() {
+                    ui.label(format!("{}. Le reste de la rythmo ne bouge pas.", rythmeo_core::count(only.len(), "phrase choisie")));
+                }
                 let old = (tc.clone(), *left);
                 ui.horizontal(|ui| {
                     ui.radio_value(left, true, "Vers la gauche (plus tôt)");
                     ui.radio_value(left, false, "Vers la droite (plus tard)");
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Offset :");
+                    ui.label("Décalage :");
                     // Les flèches passent d'un côté à l'autre en franchissant zéro.
                     let n = self.doc.rate.parse(tc).unwrap_or(0);
                     let mut signed = if *left { -n } else { n };
-                    let step = ui.button("<").clicked() as i64 * -1;
+                    let step = -(ui.button("<").clicked() as i64);
                     ui.add(egui::TextEdit::singleline(tc).desired_width(120.0));
                     let step = step + ui.button(">").clicked() as i64;
                     if step != 0 {
@@ -939,8 +1100,18 @@ impl App {
                 if old != (tc.clone(), *left) {
                     self.doc = (**before).clone();
                     *error = match self.doc.rate.parse(tc) {
-                        None => "La valeur de l'offset est incorrecte.".into(),
-                        Some(n) => self.doc.shift_all(if *left { -n } else { n }).err().unwrap_or_default(),
+                        None => "Ce décalage n'est pas un timecode valable.".into(),
+                        Some(n) if only.is_empty() => self.doc.shift_all(if *left { -n } else { n }).err().unwrap_or_default(),
+                        Some(n) => match self.doc.move_lines(only, None, if *left { -n } else { n }) {
+                            Ok(places) => {
+                                self.picked = places.into_iter().collect();
+                                String::new()
+                            }
+                            Err(e) => {
+                                self.picked = only.iter().map(|&i| self.place_of(i)).collect();
+                                e
+                            }
+                        },
                     };
                 }
                 if !error.is_empty() {
@@ -948,55 +1119,52 @@ impl App {
                 }
                 buttons(ui, "OK", true)
             }
-            Dialog::Prefs(s) => {
-                ui.strong("Général");
-                ui.checkbox(&mut s.prefix_copies, "Préfixer les copies enregistrées par « Copie de »");
-                ui.horizontal(|ui| {
-                    ui.label("Apparence :");
-                    ui.radio_value(&mut s.dark, true, "Sombre");
-                    ui.radio_value(&mut s.dark, false, "Claire");
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Taille de l'interface :");
-                    ui.add(egui::Slider::new(&mut s.ui_scale, 1.0..=2.0).step_by(0.1).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)));
-                });
-                ui.checkbox(&mut s.contrast, "Contraste renforcé : traits plus épais, signes plus grands, aucun rôle estompé");
-                ui.checkbox(&mut s.reopen_last, "Rouvrir le dernier projet au lancement");
-                ui.add_space(6.0);
-                ui.strong("Sauvegarde automatique");
-                ui.checkbox(&mut s.autosave, "Activer la sauvegarde automatique");
-                ui.horizontal(|ui| {
-                    ui.label("Intervalle :");
-                    ui.add(egui::DragValue::new(&mut s.autosave_minutes).range(1..=120).suffix(" min"));
-                });
-                ui.add_space(6.0);
-                ui.strong("Bande rythmo");
-                ui.checkbox(&mut s.ask_role, "Demander le rôle à chaque nouvelle phrase");
-                ui.checkbox(&mut s.auto_close_reactions, "Fermer automatiquement les réacs");
-                ui.add_space(6.0);
-                ui.strong("Vidéo");
-                ui.checkbox(&mut s.control_screen_at_start, "Afficher l'écran de contrôle au lancement");
-                ui.label("Décalage de l'écran principal par rapport à l'écran de contrôle :");
-                ui.add(egui::Slider::new(&mut s.main_delay_ms, -500..=500).suffix(" ms"));
-                #[cfg(windows)]
-                if !crate::package::from_store() {
-                    ui.add_space(6.0);
-                    ui.strong("Fichiers .detx dans Windows");
-                    self.association_ui(ui);
+            Dialog::Prefs(s) => self.prefs_ui(ui, s),
+            Dialog::Palette { query, sel, all } => {
+                if all.is_empty() {
+                    *all = self.commands(ui);
                 }
-                ui.add_space(6.0);
-                ui.strong("Son");
-                ui.label("Retard du son à compenser, en plus de celui qu'annonce la carte son (casque Bluetooth…) :");
-                ui.add(egui::Slider::new(&mut s.audio_latency_ms, 0..=500).suffix(" ms"));
-                if !crate::package::from_store() {
-                    ui.add_space(6.0);
-                    ui.strong("Mises à jour");
-                    let mut on = s.check_updates && s.updates_asked;
-                    if ui.checkbox(&mut on, "Chercher une nouvelle version au lancement (une fois par jour, sur GitHub)").changed() {
-                        (s.check_updates, s.updates_asked) = (on, true);
+                ui.set_min_width(520.0);
+                let (up, down, enter) = ui.input_mut(|i| (i.consume_key(Default::default(), Key::ArrowUp), i.consume_key(Default::default(), Key::ArrowDown), i.key_pressed(Key::Enter)));
+                let field = ui.add(egui::TextEdit::singleline(query).hint_text("exporter, voix, zoom…").desired_width(f32::INFINITY));
+                field.request_focus();
+                if field.changed() {
+                    *sel = 0;
+                }
+                let q = crate::views::plain(query);
+                let mut found: Vec<(u8, &crate::views::Entry)> = all.iter().filter_map(|e| {
+                    let (label, path) = (crate::views::plain(&e.label), crate::views::plain(&e.path));
+                    q.split_whitespace().all(|w| label.contains(w) || path.contains(w))
+                        .then_some((if label.starts_with(&q) { 0 } else if label.contains(&q) { 1 } else { 2 }, e))
+                }).collect();
+                found.sort_by_key(|f| f.0);
+                *sel = (*sel + down as usize).saturating_sub(up as usize).min(found.len().saturating_sub(1));
+                let mut run = found.get(*sel).filter(|_| enter).map(|f| f.1.cmd.clone());
+                egui::ScrollArea::vertical().max_height(320.0).min_scrolled_height(320.0).show(ui, |ui| {
+                    for (i, (_, e)) in found.iter().enumerate() {
+                        let mut t = egui::text::LayoutJob::default();
+                        let font = egui::TextStyle::Button.resolve(ui.style());
+                        t.append(&e.label, 0.0, egui::TextFormat::simple(font.clone(), ui.visuals().text_color()));
+                        t.append(&format!("{}{}", e.path, if e.key.is_empty() { String::new() } else { format!("   {}", e.key) }), 14.0, egui::TextFormat::simple(font, crate::views::note_color(ui.visuals().dark_mode)));
+                        let r = ui.selectable_label(i == *sel, t);
+                        if i == *sel {
+                            // Dite par le lecteur d'écran, alors que le clavier reste dans le champ.
+                            ui.ctx().accesskit_node_builder(r.id, |n| n.set_live(egui::accesskit::Live::Polite));
+                            if up || down {
+                                r.scroll_to_me(None);
+                            }
+                        }
+                        if r.clicked() {
+                            run = Some(e.cmd.clone());
+                        }
                     }
-                }
-                buttons(ui, "OK", false)
+                    if found.is_empty() {
+                        crate::views::note(ui, "Aucune commande de ce nom.");
+                    }
+                });
+                crate::views::note(ui, "Flèches haut et bas pour choisir, Entrée pour lancer, Échap pour fermer.");
+                self.chosen = run;
+                if self.chosen.is_some() { Answer::Cancel } else { Answer::None }
             }
             Dialog::Stats(rows) => {
                 egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
@@ -1018,13 +1186,13 @@ impl App {
                         }
                     });
                     if rows.is_empty() {
-                        ui.weak("Aucun rôle.");
+                        crate::views::note(ui, "Aucun rôle.");
                     }
                 });
                 ui.add_space(6.0);
                 let sum = |f: fn(&RoleStats) -> usize| rows.iter().map(f).sum::<usize>();
                 ui.label(format!("Total : phrases {}, réactions {}, lignage {}.", sum(|r| r.lines), sum(|r| r.reactions), sum(|r| r.lineage)));
-                ui.weak("Lignage : 50 caractères par ligne, réactions exclues. Temps : phrases superposées comptées une fois.");
+                crate::views::note(ui, "Lignage : 50 caractères par ligne, réactions exclues. Temps : phrases superposées comptées une fois.");
                 ui.horizontal(|ui| {
                     if ui.button("Copier").clicked() {
                         ui.ctx().copy_text(stats::table(&self.doc, rows, '\t'));
@@ -1068,7 +1236,7 @@ impl App {
             Dialog::Preparing { path, why, done, total, .. } => {
                 ui.set_min_width(420.0);
                 ui.label(format!("{}", path.file_name().unwrap_or_default().to_string_lossy()));
-                ui.weak(format!("Copie de travail nécessaire : {why}. L'original n'est pas modifié,\net ce fichier s'ouvrira ensuite directement."));
+                crate::views::note(ui, format!("Copie de travail nécessaire : {why}. L'original n'est pas modifié,\net ce fichier s'ouvrira ensuite directement."));
                 let mut answer = Answer::None;
                 while let Some(Ok(e)) = self.proxy_job.as_ref().map(|j| j.events.try_recv()) {
                     match e {
@@ -1111,8 +1279,10 @@ impl App {
                         };
                     }
                 }
-                let h = (ui.ctx().screen_rect().height() - 120.0).max(200.0);
-                egui::ScrollArea::vertical().max_height(h).show(ui, |ui| {
+                let h = (ui.ctx().screen_rect().height() - 70.0).max(200.0);
+                // Barre pleine : on voit qu'il y a une suite.
+                ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                egui::ScrollArea::vertical().max_height(h).min_scrolled_height(h).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
                     egui::CollapsingHeader::new("Changer un raccourci").id_salt("custom_keys").show(ui, |ui| {
                         if !error.is_empty() {
                             ui.colored_label(ui.visuals().warn_fg_color, error.as_str());
@@ -1168,7 +1338,7 @@ impl App {
             Dialog::AskUpdates => {
                 ui.set_max_width(440.0);
                 ui.label("Rythmeo peut chercher une nouvelle version une fois par jour, en demandant à GitHub le numéro de la dernière.");
-                ui.weak("Ni vos projets ni leurs noms ne sont envoyés. Rien n'est installé sans votre accord. Ce choix se change dans les préférences.");
+                crate::views::note(ui, "Ni vos projets ni leurs noms ne sont envoyés. Rien n'est installé sans votre accord. Ce choix se change dans les préférences.");
                 ui.add_space(8.0);
                 let mut answer = None;
                 ui.horizontal(|ui| {
@@ -1198,6 +1368,7 @@ impl App {
             }
             Dialog::DddAccount(f) => self.ddd_account(ui, f),
             Dialog::DddSend => self.ddd_send(ui, next),
+            Dialog::Movie(f) => self.movie_dialog(ui, f),
             Dialog::DddWorks => self.ddd_works(ui, next),
             Dialog::Proposals(list) => self.proposals(ui, list),
             Dialog::DddConsent { take, name, known } => self.ddd_consent(ui, take, name, *known),
@@ -1219,7 +1390,7 @@ Texte complet : fichier LICENSE.txt du dossier d'installation.");
 
     fn update_dialog(&mut self, ui: &mut Ui, release: &updates::Release, download: &mut Option<updates::Download>, error: &mut String) -> Answer {
         ui.heading(format!("Rythmeo {} est disponible", release.version));
-        ui.weak(format!("Version installée : {}", updates::CURRENT));
+        crate::views::note(ui, format!("Version installée : {}", updates::CURRENT));
         ui.add_space(6.0);
         if !release.notes.is_empty() {
             egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
@@ -1279,7 +1450,7 @@ Texte complet : fichier LICENSE.txt du dossier d'installation.");
             }
         });
         if setup.is_some() {
-            ui.weak("Rythmeo se ferme pendant l'installation, puis se rouvre.");
+            crate::views::note(ui, "Rythmeo se ferme pendant l'installation, puis se rouvre.");
         }
         a
     }
@@ -1288,9 +1459,9 @@ Texte complet : fichier LICENSE.txt du dossier d'installation.");
         let Some(r) = &self.remote else {
             ui.label("Affiche la bande et l'image, en lecture seule, dans le navigateur d'une tablette ou d'un téléphone relié au même réseau (Wi-Fi ou câble).");
             ui.add_space(4.0);
-            ui.weak("Rien ne passe par Internet. Le partage s'arrête avec Rythmeo, ou ici. La liaison n'est pas chiffrée : à réserver à un réseau de confiance.");
+            crate::views::note(ui, "Rien ne passe par Internet. Le partage s'arrête avec Rythmeo, ou ici. La liaison n'est pas chiffrée : à réserver à un réseau de confiance.");
             if cfg!(windows) {
-                ui.weak("Windows peut demander d'autoriser Rythmeo sur les réseaux privés : sans cet accord, les tablettes ne pourront pas se connecter.");
+                crate::views::note(ui, "Windows peut demander d'autoriser Rythmeo sur les réseaux privés : sans cet accord, les tablettes ne pourront pas se connecter.");
             }
             ui.add_space(8.0);
             if ui.button("Partager sur le réseau local").clicked() {
@@ -1346,7 +1517,7 @@ Texte complet : fichier LICENSE.txt du dossier d'installation.");
             1 => "1 tablette connectée.".to_string(),
             n => format!("{n} tablettes connectées."),
         });
-        ui.weak("Désactivez la mise en veille de la tablette pendant l'enregistrement.");
+        crate::views::note(ui, "Désactivez la mise en veille de la tablette pendant l'enregistrement.");
         if ui.button("Arrêter le partage").clicked() {
             self.remote = None;
         }
@@ -1354,7 +1525,7 @@ Texte complet : fichier LICENSE.txt du dossier d'installation.");
     }
 
     #[cfg(windows)]
-    fn association_ui(&mut self, ui: &mut Ui) {
+    pub fn association_ui(&mut self, ui: &mut Ui) {
         use crate::association as a;
         // Lire le registre à chaque image serait inutile : une fois par seconde suffit.
         let id = egui::Id::new("association");
