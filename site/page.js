@@ -1,3 +1,13 @@
+// Le premier bouton suit l'ordinateur du visiteur ; sans réponse sûre, il reste sur Windows.
+const systeme = navigator.userAgent;
+const autre = /Macintosh/.test(systeme) && !navigator.maxTouchPoints ? 'Mac' : /Linux x86_64/.test(systeme) ? 'Linux' : '';
+if (autre) {
+  const principal = document.querySelector('#principal');
+  principal.textContent = `Télécharger pour ${autre}`;
+  principal.href = '#telecharger';
+  document.querySelector('#autres').textContent = 'Toutes les versions';
+}
+
 // Bande : en pause hors de l'écran, au clic, et d'office si les animations sont réduites.
 const bande = document.querySelector('[data-bande]');
 const bouton = bande.querySelector('.pause');

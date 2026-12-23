@@ -31,6 +31,7 @@
   <nav aria-label="Principale">
     <a href="#detection">Détection</a>
     <a href="#voix">Voix</a>
+    <a href="#export">Export</a>
     <a href="#telecharger">Télécharger</a>
     <a href="https://github.com/fongkhan/Rythmeo">Code source</a>
   </nav>
@@ -42,8 +43,8 @@
       <h1 id="titre">La bande rythmo, libre et gratuite</h1>
       <p class="chapo">Détectez, écrivez et faites défiler le texte de vos doublages.</p>
       <p class="actions">
-        <a class="bouton" href="https://github.com/fongkhan/Rythmeo/releases/download/v0.12.0/Rythmeo-Setup-0.12.0.exe">Télécharger pour Windows</a>
-        <a class="lien" href="#telecharger">Versions Mac et Linux</a>
+        <a class="bouton" id="principal" href="https://github.com/fongkhan/Rythmeo/releases/download/v0.12.0/Rythmeo-Setup-0.12.0.exe">Télécharger pour Windows</a>
+        <a class="lien" id="autres" href="#telecharger">Versions Mac et Linux</a>
       </p>
     </div>
     <div class="bande" data-bande role="group" aria-label="Exemple de bande rythmo : trois rôles, dont les répliques défilent jusqu'à une barre rouge">
@@ -76,9 +77,28 @@
   <section class="voix" id="voix" aria-labelledby="t-voix">
     <div class="cadre deux">
       <h2 id="t-voix">Enregistrez devant la bande</h2>
-      <p>Choisissez une phrase ou une boucle : la bande prend son élan, la prise s’arrête seule. Gardez la meilleure, puis exportez les voix en WAV ou la vidéo doublée, avec sa bande et ses sous-titres.</p>
+      <p>Choisissez une phrase ou une boucle : la bande prend son élan, la prise s’arrête seule. Gardez la meilleure. Pour une ambiance ou une improvisation, la voix libre se passe de phrase et dure autant que vous voulez.</p>
     </div>
     <div class="cadre"><img class="ecran" src="voix.webp?v=0.12.0" srcset="voix-960.webp?v=0.12.0 960w, voix.webp?v=0.12.0 1920w" sizes="(min-width: 84rem) 80rem, 94vw" width="1920" height="1080" alt="Enregistrement de la deuxième prise du gardien, avec le panneau des voix à droite" loading="lazy"></div>
+  </section>
+
+  <section class="cadre deux" id="export" aria-labelledby="t-export">
+    <h2 id="t-export">Repartez avec la vidéo</h2>
+    <div class="sortie">
+      <div>
+        <p>Le film, vos voix et la bande dans un seul fichier. Réglez le volume du film sous les voix, ajoutez les sous-titres, choisissez tout le film ou une seule boucle.</p>
+        <ul class="points">
+          <li>Large, carré ou vertical pour un téléphone</li>
+          <li>Bande sous l’image, posée dessus, ou absente</li>
+          <li>ProRes pour le montage, voix séparées en WAV</li>
+          <li>Un script par rôle, sous-titres SRT ou ASS</li>
+        </ul>
+      </div>
+      <figure>
+        <video controls muted playsinline preload="none" poster="export.webp?v=0.12.0" width="720" height="720" aria-label="Vidéo carrée exportée par Rythmeo : l'image du film et, dessous, la bande qui défile. Sans son."><source src="export.mp4?v=0.12.0" type="video/mp4"></video>
+        <figcaption>Vidéo carrée exportée par Rythmeo. Extrait muet.</figcaption>
+      </figure>
+    </div>
   </section>
 
   <section class="cadre deux" aria-labelledby="t-aussi">
@@ -87,17 +107,30 @@
       <div><dt>Fichiers DetX</dt><dd>Lus et écrits. Les sous-titres SRT, ASS et VTT s’importent.</dd></div>
       <div><dt>Écran comédien</dt><dd>La bande en plein écran, sur un second moniteur.</dd></div>
       <div><dt>Tablettes</dt><dd>La bande et l’image, sur le réseau local.</dd></div>
+      <div><dt>Station audio</dt><dd>Rythmeo suit son timecode, LTC ou MTC.</dd></div>
+      <div><dt>Nouveau montage</dt><dd>Les phrases se déplacent avec leur scène.</dd></div>
       <div><dt>Plan de séance</dt><dd>Ce qui reste à enregistrer, rôle par rôle.</dd></div>
       <div><dt>Statistiques</dt><dd>Lignage, boucles et temps de parole de chaque rôle.</dd></div>
+      <div><dt>Accessibilité</dt><dd>Contraste renforcé, taille réglable, lecteur d’écran, tout au clavier.</dd></div>
       <div><dt>DDD, en option</dt><dd>Séparer les voix du fond et transcrire, avec un compte et une offre de DDD. <a href="https://doing-dumb-dubs.com/signup">Créer un compte sur doing-dumb-dubs.com</a></dd></div>
     </dl>
+  </section>
+
+  <section class="cadre deux" aria-labelledby="t-debut">
+    <h2 id="t-debut">Votre première réplique</h2>
+    <ol class="points">
+      <li>Glissez une vidéo dans la fenêtre.</li>
+      <li>Au début d’une réplique, appuyez sur <kbd>Entrée</kbd>, choisissez le rôle et écrivez le texte.</li>
+      <li>Validez avec <kbd>Entrée</kbd>, allez à la fin de la réplique et tapez <kbd>3</kbd> : le texte s’étire jusque-là.</li>
+      <li>Appuyez sur <kbd>Espace</kbd> pour voir la bande défiler.</li>
+    </ol>
   </section>
 
   <section class="cadre deux" id="telecharger" aria-labelledby="t-telecharger">
     <h2 id="t-telecharger">Télécharger Rythmeo 0.12.0</h2>
     <div>
       <ul class="fichiers">
-        <li><a href="https://github.com/fongkhan/Rythmeo/releases/download/v0.12.0/Rythmeo-Setup-0.12.0.exe"><b>Windows 10 ou 11</b><span>Installateur 64 bits, 49 Mo</span></a></li>
+        <li><a href="https://github.com/fongkhan/Rythmeo/releases/download/v0.12.0/Rythmeo-Setup-0.12.0.exe"><b>Windows 10 ou 11</b><span>Installateur 64 bits, 50 Mo</span></a></li>
         <li><a href="https://github.com/fongkhan/Rythmeo/releases/download/v0.12.0/Rythmeo-0.12.0-macOS-Apple-Silicon.dmg"><b>Mac, puce Apple</b><span>macOS 11 ou plus récent, 29 Mo</span></a></li>
         <li><a href="https://github.com/fongkhan/Rythmeo/releases/download/v0.12.0/Rythmeo-0.12.0-macOS-Intel.dmg"><b>Mac Intel</b><span>macOS 11 ou plus récent, 34 Mo</span></a></li>
         <li><a href="https://github.com/fongkhan/Rythmeo/releases/download/v0.12.0/rythmeo_0.12.0_amd64.deb"><b>Ubuntu ou Debian</b><span>Ubuntu 22.04, Debian 12 ou plus récents, 8 Mo</span></a></li>

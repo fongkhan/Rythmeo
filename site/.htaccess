@@ -12,8 +12,8 @@ RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
 AddOutputFilterByType DEFLATE text/html text/css text/javascript application/javascript text/plain
 </IfModule>
 <IfModule mod_headers.c>
-# Images et police : un mois. Page, style et script : revérifiés à chaque visite.
-<FilesMatch "\.(webp|jpg|png|woff)$">
+# Images, vidéo et police : un mois. Page, style et script : revérifiés à chaque visite.
+<FilesMatch "\.(webp|jpg|png|woff|mp4)$">
 Header set Cache-Control "public, max-age=2592000"
 </FilesMatch>
 <FilesMatch "\.(html|css|js)$">

@@ -117,6 +117,15 @@ impl Speller {
             self.here = imp::Checker::open(&self.lang);
             self.missing = self.here.is_none();
         }
+        // Pas encore prêt : la question est oubliée ici, et reposée à la prochaine image.
+        if let (Some(c), Ask::Check(t)) = (&mut self.here, &a) {
+            if !c.ready() {
+                self.checked.remove(t);
+                self.waiting = 1;
+                return;
+            }
+            self.waiting = 1;
+        }
         if let Some(t) = self.here.as_mut().and_then(|c| answer(c, a)) {
             self.hear(t);
         }
@@ -522,6 +531,7 @@ mod imp {
     use std::process::{Child, Command, Stdio};
     use std::ptr::null_mut;
     use std::sync::atomic::{AtomicPtr, Ordering::Relaxed};
+    use std::time::{Duration, Instant};
 
     #[link(name = "AppKit", kind = "framework")]
     extern "C" {}
@@ -591,8 +601,8 @@ mod imp {
         let _ = Command::new("/usr/bin/open").arg("-R").arg(p).spawn();
     }
 
-    /// Fil principal seulement.
-    pub struct Checker(String);
+    /// Fil principal seulement. Langue, et ouverture tant que le système n'a signalé aucune faute.
+    pub struct Checker(String, Option<Instant>);
 
     impl Checker {
         fn shared() -> *mut AnyObject {
@@ -609,8 +619,17 @@ mod imp {
                 }).collect();
                 let want = lang.replace('-', "_");
                 let root = want.split('_').next().unwrap_or_default().to_string();
-                all.iter().find(|l| **l == want).or_else(|| all.iter().find(|l| l.split('_').next() == Some(&root))).cloned().map(Checker)
+                all.iter().find(|l| **l == want).or_else(|| all.iter().find(|l| l.split('_').next() == Some(&root))).cloned().map(|l| Checker(l, Some(Instant::now())))
             })
+        }
+
+        /// Au premier appel, le service de macOS peut démarrer encore et ne rien trouver à redire à rien.
+        pub fn ready(&mut self) -> bool {
+            // Au bout de dix secondes, on se contente de ses réponses.
+            if self.1.is_some_and(|t| t.elapsed() > Duration::from_secs(10) || !self.check("xqzwkj").is_empty()) {
+                self.1 = None;
+            }
+            self.1.is_none()
         }
 
         pub fn check(&mut self, t: &str) -> Vec<Miss> {

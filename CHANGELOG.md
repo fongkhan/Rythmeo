@@ -1,3 +1,8 @@
+Prochaine version
+
+- Suivi d'un timecode : sans son, la lecture part juste avec la station, sans retard ni avance.
+- Mac : le correcteur d'orthographe attend que macOS soit prêt avant de dire qu'une phrase est sans faute.
+
 Rythmeo 0.12.0
 
 - Exporter la vidéo (Fichier > Exporter > Vidéo) remplace la maquette. Au choix : piste de doublage avec le volume du film sous les voix, son d'origine, voix seules ; sous-titres de la bande à activer dans le lecteur, dans l'image ou en fichier SRT ; bande rythmo qui défile sous l'image ou dessus ; timecode dans l'image ; taille, qualité ou ProRes ; tout le film, une boucle ou un passage. Format vertical 9:16 ou carré, décompte avant le film, et aperçu de l'image dans la boîte.

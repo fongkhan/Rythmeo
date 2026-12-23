@@ -1,6 +1,7 @@
 //! Suivre le timecode d'une station audio.
 
 use crate::app::App;
+use rythmeo_media::audio::AudioOut;
 use rythmeo_media::ltc::Tc;
 use rythmeo_media::sync::Follower;
 use std::time::{Duration, Instant};
@@ -41,6 +42,18 @@ impl App {
         Some(second as f64 + tc.f as f64 * self.doc.rate.fps as f64 / tc.fps.max(1) as f64)
     }
 
+    /// Lit depuis `want`, la position de la station en ce moment.
+    fn catch_up(&mut self, want: f64, lead: f64) {
+        let now = Instant::now();
+        self.stop();
+        self.transport.seek(want + lead * self.fps());
+        self.play(1.0);
+        // Sans son à attendre, on part tout de suite : le temps passé à lancer la lecture est rattrapé.
+        if self.transport.started() {
+            self.transport.seek(want + now.elapsed().as_secs_f64() * self.fps());
+        }
+    }
+
     pub fn chase_tick(&mut self) {
         let Some(mut c) = self.chase.take() else { return };
         if c.link.failed() {
@@ -57,18 +70,16 @@ impl App {
                 let off = (want - self.transport.pos) / self.fps();
                 if !c.rolling || !self.transport.playing() {
                     self.leave_edit();
-                    self.stop();
-                    self.transport.seek(want + c.lead * self.fps());
-                    self.play(1.0);
+                    self.catch_up(want, c.lead);
                     (c.rolling, c.fixed, c.wait) = (true, Instant::now(), Duration::from_millis(500));
                 } else if off.abs() > 0.09 && c.fixed.elapsed() > c.wait && self.transport.started() {
-                    // Le retard constaté vient du départ de notre son : on part d'autant plus tôt.
-                    if off.abs() < 0.6 {
+                    // Le retard constaté vient du départ de notre son : on part d'autant plus tôt. Sans son, rien à devancer.
+                    if self.audio.as_ref().and_then(AudioOut::elapsed).is_none() {
+                        c.lead = 0.0;
+                    } else if off.abs() < 0.6 {
                         c.lead = (c.lead + off).clamp(0.0, 0.6);
                     }
-                    self.stop();
-                    self.transport.seek(want + c.lead * self.fps());
-                    self.play(1.0);
+                    self.catch_up(want, c.lead);
                     (c.fixed, c.wait) = (Instant::now(), Duration::from_millis(1500));
                 }
                 c.parked = None;

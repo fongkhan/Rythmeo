@@ -1882,6 +1882,13 @@ fn store_shots() {
     h.state_mut().run(Cmd::Roles, &ctx);
     take(&mut h, "4-roles");
     h.state_mut().dialog = None;
+    // Pour le site : la première boucle en vidéo carrée.
+    if let Ok(d) = std::env::var("RYTHMEO_SHOTS") {
+        use crate::movie::{BandAt, Options, Shape, Subtitles};
+        let o = Options { mix: false, band: BandAt::Below, shape: Shape::Square, subtitles: Subtitles::None, ..Options::default() };
+        h.state_mut().start_movie(PathBuf::from(d).join("6-export.mp4"), &o, Some((t0, t0 + 200)), &ctx);
+        wait_export(&mut h);
+    }
     h.state_mut().rec.mic = Some(rythmeo_media::mic::Mic::fake(48000));
     h.state_mut().rec.panel = true;
     h.state_mut().settings.rec_countdown = false;
@@ -2618,14 +2625,46 @@ fn an_external_timecode_is_followed() {
             sent = f;
             h.state().chase.as_ref().unwrap().link.feed(tc(120 + f), begin + Duration::from_secs_f64(f as f64 / 24.0));
         }
+        // La position est prise pendant l'image : sa durée, longue sur une machine lente, n'est pas un écart.
+        let from = 90125.0 + begin.elapsed().as_secs_f64() * 25.0;
         h.step();
         if f == 40 {
-            let want = 90125.0 + begin.elapsed().as_secs_f64() * 25.0;
-            assert!(h.state().transport.playing() && (h.state().transport.pos - want).abs() < 2.5, "{} au lieu de {want}", h.state().transport.pos);
+            let to = 90125.0 + begin.elapsed().as_secs_f64() * 25.0;
+            let pos = h.state().transport.pos;
+            assert!(h.state().transport.playing() && pos > from - 2.5 && pos < to + 2.5, "{pos} au lieu de {from} à {to}");
         }
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(!h.state().transport.playing(), "la station s'est arrêtée");
+}
+
+/// Un retard isolé au départ se rattrape sans prendre d'avance.
+#[test]
+fn a_late_start_does_not_run_ahead_of_the_station() {
+    use rythmeo_media::{ltc::Tc, sync::Follower};
+    let mut h = harness(None);
+    h.state_mut().doc.header.timestamp = 90000;
+    h.state_mut().chase = Some(crate::sync::Chase::new(Follower::fake()));
+    let begin = Instant::now();
+    let (mut sent, mut late) = (-1, false);
+    let mut ahead = f64::MIN;
+    while begin.elapsed() < Duration::from_millis(1200) {
+        let f = (begin.elapsed().as_secs_f64() * 25.0) as i64;
+        if f > sent {
+            sent = f;
+            h.state().chase.as_ref().unwrap().link.feed(Tc { h: 1, m: 0, s: (f / 25) as u8, f: (f % 25) as u8, fps: 25, drop: false }, begin + Duration::from_secs_f64(f as f64 / 25.0));
+        }
+        h.step();
+        if h.state().transport.playing() && !std::mem::replace(&mut late, true) {
+            let pos = h.state().transport.pos;
+            h.state_mut().transport.seek(pos - 5.0);
+        }
+        // Avance mesurée contre la fin de l'image, pour qu'une machine lente ne compte pas.
+        ahead = ahead.max(h.state().transport.pos - 90000.0 - begin.elapsed().as_secs_f64() * 25.0);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(late && ahead < 1.5, "{ahead} images d'avance");
+    assert!((h.state().transport.pos - 90000.0 - begin.elapsed().as_secs_f64() * 25.0).abs() < 5.0, "rattrapé");
 }
 
 /// Une nouvelle version du film : les phrases vont avec leur scène, et tout s'annule d'un coup.
