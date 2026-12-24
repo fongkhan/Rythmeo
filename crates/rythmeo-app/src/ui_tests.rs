@@ -28,6 +28,13 @@ fn harness(file: Option<PathBuf>) -> H {
     for _ in 0..4 {
         h.step();
     }
+    // La recherche de FFmpeg redessine en finissant : sur un Mac lent, elle tombait au milieu d'un essai.
+    let t = Instant::now();
+    while h.state().ffmpeg.is_some() {
+        assert!(t.elapsed() < Duration::from_secs(60), "FFmpeg jamais cherché");
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
     settle(&mut h);
     h.state_mut().settings.ask_role = false;
     // Le dictionnaire dépend de l'ordinateur : seul l'essai du correcteur s'en sert.

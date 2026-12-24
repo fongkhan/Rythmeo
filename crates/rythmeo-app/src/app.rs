@@ -147,7 +147,7 @@ pub struct App {
     /// Fichier à ouvrir une fois la fenêtre visible.
     pending: Option<(u8, PathBuf)>,
     /// Résultat de la recherche de FFmpeg, faite en arrière-plan.
-    ffmpeg: Option<std::sync::mpsc::Receiver<bool>>,
+    pub ffmpeg: Option<std::sync::mpsc::Receiver<bool>>,
     /// Diagnostic : images affichées depuis l'instant noté (`RYTHMEO_FPS`).
     fps_count: Option<(Instant, u32, u32)>,
     quitting: bool,
